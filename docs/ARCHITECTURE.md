@@ -135,7 +135,7 @@ Apple 私有协议会随 iOS 版本变化，以下点位已集中在少量文件
 1. **Anisette**（`AnisetteBridge.m`）：确认 `AKAnisetteProvisioningController` 的方法名与 `AKAnisetteData` 字段；必要时接入自建 anisette v3 服务。
 2. **GrandSlam**（`GrandSlamClient.swift`）：`cpd` 字段（`password` 位置）、2FA 触发判定码（`ec == -20230 / 1`、`Status.trustedDeviceCount`）、成功响应里 `dsid / authToken` 的键名。
 3. **Developer Services**（`DeveloperServicesClient.swift`）：会话头（`X-Apple-ID-Session-Id`、`X-Apple-GS-Token`）、`resultCode` 错误码表、通配 App ID 字段名、`downloadTeamProvisioningProfile` 的返回键。
-4. **zsign 编译**（`scripts/build-zsign.sh`）：`SignFolder` 的 `std::list`/`std::vector` 参数类型、`ZSignAsset::Init` 末尾布尔参数语义、`Zip::Extract/Archive` 返回值；如 third-party 目录结构变化需同步 include 路径。
+4. ~~**zsign 编译**（`scripts/build-zsign.sh`）~~：已在 CI 跑通 —— 需编译 `src/*.cpp`（排除 `zsign.cpp`）+ `src/common/*.cpp` + `src/third-party`（跳过 `iowin32.c`），OpenSSL 4.x 的平铺头文件通过 `openssl -> Headers` 软链暴露为 `<openssl/*.h>`，`SignFolder` 的 dylib 列表参数为 `std::vector<std::string>`。
 5. **RSD**（`RSDClient.swift`）：配对文件里 PSK / identity 的字段映射（当前 `host_public_key` 作 PSK、`device_public_key` 作 identity）、TLS-PSK 调用、RSDCheckin 帧格式（当前 4 字节小端长度 + 二进制 plist）。
 6. **installation_proxy**：AFC 上传路径与 `Install` 命令参数、进度状态机。
 

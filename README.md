@@ -9,7 +9,7 @@ iOS 原生 SwiftUI 侧载签名工具：**Apple ID 免费签名（ID 签） + �
 
 | 模块 | 状态 | 说明 |
 | --- | --- | --- |
-| 云构建流水线 | ✅ 可用 | GitHub Actions `macos-26` → 未签名 IPA（含 NetworkExtension） |
+| 云构建流水线 | ✅ 已跑通 | GitHub Actions `macos-26` → 未签名 IPA（含 NetworkExtension）；真实 zsign + OpenSSL 已编入并链接成功 |
 | 本地回环 VPN 扩展 | ✅ 实现完成 | `PacketTunnelProvider` + 用户态 TCP 中继（10.7.0.1:port → 127.0.0.1:port） |
 | 回环管理 / 诊断 | ✅ 实现完成 | 连接/断开/按需保持、统计、TCP 探测、RSD 握手自检 |
 | Liquid Glass UI | ✅ 实现完成 | 首页 / 回环 / 签名 / 设置 四个页面 |
@@ -55,7 +55,9 @@ LoopSign/
 2. Actions 会自动运行 **Cloud Build**（也可手动 `workflow_dispatch`）。
 3. 产物：`LoopSign-unsigned-ipa`（未签名 `LoopSign.ipa`，含 `PlugIns/LoopSignLoopback.appex`）。
 
-流水线步骤：`xcodegen generate` → 尝试 `scripts/build-zsign.sh` 构建真实 zsign → 失败则退回桩库（App 仍可编译，签名功能提示不可用）→ `xcodebuild` 未签名 Release → 打包 IPA。
+流水线步骤：`xcodegen generate` → `scripts/build-zsign.sh` 拉取 OpenSSL.xcframework 并把 zsign 源码（`src/` + `src/common/` + third-party，排除 CLI 与 Windows 专用文件）+ `ZSignGlue.cpp` 编译成 `ZSign.xcframework`（失败则自动退回桩库）→ `xcodebuild` 未签名 Release → 打包 IPA。
+
+当前主分支构建结果：未签名 IPA 约 1.0 MB（主二进制 2.56 MB，扩展 214 KB），`LSZSignRun` / `ZBundle::SignFolder` 符号已确认在产物中。
 
 ### 关于签名权限（重要）
 
