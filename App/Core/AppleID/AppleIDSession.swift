@@ -34,6 +34,9 @@ final class AppleIDSession {
     private let anisette: AnisetteVault
     private let client: GrandSlamClient
     private let keychainService = "com.loopsign.appleid"
+    private let tokenVersionKey = "appleid.tokenVersion"
+    /// 2 = SRP 登录 + apptokens 换取的 Xcode 开发者服务令牌（0.1.2 及以前存的是旧格式，需丢弃重登）
+    private let currentTokenVersion = 2
 
     init(anisette: AnisetteVault) {
         self.anisette = anisette
@@ -56,11 +59,19 @@ final class AppleIDSession {
     private func restore() {
         account = SharedContainer.defaults.string(forKey: "appleid.account") ?? ""
         selectedTeamID = SharedContainer.defaults.string(forKey: "appleid.team") ?? ""
-        if let data = KeychainStore.get(service: keychainService, account: "session"),
+        if SharedContainer.defaults.integer(forKey: tokenVersionKey) == currentTokenVersion,
+           let data = KeychainStore.get(service: keychainService, account: "session"),
            let saved = try? JSONDecoder().decode(AppleIDSessionToken.self, from: data) {
             token = saved
             if !saved.appleID.isEmpty { account = saved.appleID }
             state = .authenticated
+            return
+        }
+        // 旧版令牌没有 Xcode 开发者服务令牌（会 401）：丢弃会话，保留密码，静默重登一次
+        KeychainStore.delete(service: keychainService, account: "session")
+        if !account.isEmpty, storedPassword() != nil {
+            state = .authenticating
+            Task { _ = await silentRelogin() }
         }
     }
 
@@ -72,6 +83,7 @@ final class AppleIDSession {
             try? KeychainStore.set(passwordData, service: keychainService, account: "password")
         }
         SharedContainer.defaults.set(token.appleID, forKey: "appleid.account")
+        SharedContainer.defaults.set(currentTokenVersion, forKey: tokenVersionKey)
     }
 
     func storedPassword() -> String? {
@@ -213,6 +225,7 @@ final class AppleIDSession {
         selectedTeamID = ""
         state = .idle
         teamLoadState = .idle
+        SharedContainer.defaults.removeObject(forKey: tokenVersionKey)
         Task { await client.reset() }
     }
 }

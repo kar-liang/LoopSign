@@ -314,6 +314,43 @@ int ls_srp_decrypt_spd(void *opaque,
     return 1;
 }
 
+int ls_aes_gcm_decrypt(const uint8_t *key, size_t key_length,
+                       const uint8_t *input, size_t input_length,
+                       uint8_t *output, size_t output_capacity,
+                       size_t *output_length) {
+    /* 布局：3 字节 "XYZ"（同时作为 GCM AAD）| 16 字节 IV | 密文 | 16 字节 tag */
+    if (!key || key_length != 32 || !input || !output || !output_length) return 0;
+    if (input_length < 3 + 16 + 16) return 0;
+    if (memcmp(input, "XYZ", 3) != 0) return 0;
+
+    const uint8_t *iv = input + 3;
+    const uint8_t *ciphertext = input + 19;
+    size_t ciphertext_length = input_length - 35;
+    const uint8_t *tag = input + input_length - 16;
+    if (ciphertext_length > INT_MAX || output_capacity < ciphertext_length) return 0;
+
+    EVP_CIPHER_CTX *cipher_context = EVP_CIPHER_CTX_new();
+    int ok = cipher_context &&
+             EVP_DecryptInit_ex(cipher_context, EVP_aes_256_gcm(), NULL, NULL, NULL) == 1 &&
+             EVP_CIPHER_CTX_ctrl(cipher_context, EVP_CTRL_GCM_SET_IVLEN, 16, NULL) == 1 &&
+             EVP_DecryptInit_ex(cipher_context, NULL, NULL, key, iv) == 1;
+    int first_length = 0, aad_length = 0, final_length = 0;
+    if (ok) {
+        ok = EVP_DecryptUpdate(cipher_context, NULL, &aad_length, input, 3) == 1 &&
+             EVP_DecryptUpdate(cipher_context, output, &first_length,
+                               ciphertext, (int)ciphertext_length) == 1 &&
+             EVP_CIPHER_CTX_ctrl(cipher_context, EVP_CTRL_GCM_SET_TAG, 16, (void *)tag) == 1 &&
+             EVP_DecryptFinal_ex(cipher_context, output + first_length, &final_length) == 1;
+    }
+    EVP_CIPHER_CTX_free(cipher_context);
+    if (!ok) {
+        OPENSSL_cleanse(output, output_capacity);
+        return 0;
+    }
+    *output_length = (size_t)(first_length + final_length);
+    return 1;
+}
+
 #else /* OpenSSL headers are absent in the deliberately minimal CI stub. */
 
 #include <stdlib.h>
@@ -344,6 +381,13 @@ int ls_srp_decrypt_spd(void *context,
                        size_t *plaintext_length) {
     (void)context; (void)ciphertext; (void)ciphertext_length;
     (void)plaintext; (void)plaintext_capacity; (void)plaintext_length; return 0;
+}
+int ls_aes_gcm_decrypt(const uint8_t *key, size_t key_length,
+                       const uint8_t *input, size_t input_length,
+                       uint8_t *output, size_t output_capacity,
+                       size_t *output_length) {
+    (void)key; (void)key_length; (void)input; (void)input_length;
+    (void)output; (void)output_capacity; (void)output_length; return 0;
 }
 
 #endif

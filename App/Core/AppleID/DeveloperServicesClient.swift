@@ -32,38 +32,51 @@ struct AppIDRecord: Codable, Hashable, Sendable {
 
 // MARK: - Client
 
-/// Apple Developer Services（developerservices2）客户端。
+/// Apple Developer Services 客户端（developerservices2），协议对齐 AltSign：
 ///
-/// 覆盖免费 Apple ID 签名需要的全部调用：
-/// 列出团队 → 注册设备 UDID → 查询/提交开发证书 → 找到通配 App ID → 下载团队描述文件。
-/// 所有请求都附带 anisette 头族 + GrandSlam 会话头；返回体为 XML plist。
-/// 说明：Apple 的私有接口字段随系统版本演进，端点与参数集中在 `Endpoint` 与各方法里，便于按实测校准。
+/// - 旧版 action 接口：`POST https://developerservices2.apple.com/services/QH65B2/{action}?clientId=XABBG36SBA`
+///   请求体是 XML plist：`{ clientId, protocolVersion, requestId, teamId?, ...参数 }`
+/// - 证书列表走 v1 JSON:API：`POST .../services/v1/certificates`（`X-HTTP-Method-Override: GET`），
+///   请求体仍是 XML plist（带 `filter[certificateType]=IOS_DEVELOPMENT`），响应是 JSON。
+///
+/// 认证头：
+/// - `X-Apple-I-Identity-Id`: dsid（= GrandSlam 解密 spd 里的 adsid）
+/// - `X-Apple-GS-Token`: apptokens 换来的 `com.apple.gs.xcode.auth` 令牌
+/// - `X-Apple-App-Info: com.apple.gs.xcode.auth`、`X-Xcode-Version`、`User-Agent: Xcode`
+/// - anisette 头族 + `X-MMe-Client-Info`
 actor DeveloperServicesClient {
 
-    enum Endpoint {
-        static let base = "https://developerservices2.apple.com/services/v1"
+    enum ProtocolConstants {
+        static let clientID = "XABBG36SBA"
+        static let protocolVersion = "QH65B2"
+        static let actionBase = "https://developerservices2.apple.com/services/QH65B2/"
+        static let servicesBase = "https://developerservices2.apple.com/services/v1/"
+        static let appInfo = "com.apple.gs.xcode.auth"
+        static let xcodeVersion = "11.2 (11B41)"
     }
 
     private let session: AppleIDSessionToken
     private let anisette: AnisetteVault
-    private let clientID: String
 
+    /// `clientID` 参数保留以兼容调用方；请求里统一使用 Xcode 固定 clientId（XABBG36SBA）。
     init(session: AppleIDSessionToken, anisette: AnisetteVault, clientID: String) {
         self.session = session
         self.anisette = anisette
-        self.clientID = clientID
+        _ = clientID
     }
 
     // MARK: Teams
 
     func listTeams() async throws -> [DeveloperTeam] {
-        let response = try await post(path: "listTeams", parameters: [:])
+        let response = try await post(action: "listTeams.action", parameters: [:], teamID: nil)
         let teams = response["teams"] as? [[String: Any]] ?? []
         return teams.compactMap { entry in
-            guard let teamID = (entry["teamId"] as? String) ?? (entry["teamID"] as? String) else { return nil }
+            guard let teamID = entry["teamId"] as? String, !teamID.isEmpty else { return nil }
+            let memberships = entry["memberships"] as? [[String: Any]] ?? []
+            let membershipName = memberships.first?["name"] as? String
             return DeveloperTeam(teamID: teamID,
                                  name: entry["name"] as? String ?? teamID,
-                                 status: entry["status"] as? String,
+                                 status: membershipName ?? entry["status"] as? String,
                                  type: entry["type"] as? String)
         }
     }
@@ -71,15 +84,16 @@ actor DeveloperServicesClient {
     // MARK: Devices
 
     func listDevices(teamID: String) async throws -> [RegisteredDevice] {
-        let response = try await post(path: "\(teamID)/listDevices", parameters: [:])
+        let response = try await post(action: "ios/listDevices.action", parameters: [:], teamID: teamID)
         let devices = response["devices"] as? [[String: Any]] ?? []
         return devices.compactMap(Self.parseDevice)
     }
 
     @discardableResult
     func registerDevice(teamID: String, udid: String, name: String) async throws -> [RegisteredDevice] {
-        let response = try await post(path: "\(teamID)/addDevice",
-                                      parameters: ["deviceNumber": udid, "deviceName": name])
+        let response = try await post(action: "ios/addDevice.action",
+                                      parameters: ["deviceNumber": udid, "name": name],
+                                      teamID: teamID)
         let devices = response["devices"] as? [[String: Any]] ?? []
         if !devices.isEmpty { return devices.compactMap(Self.parseDevice) }
         return [RegisteredDevice(deviceNumber: udid, deviceName: name, deviceID: nil)]
@@ -88,95 +102,188 @@ actor DeveloperServicesClient {
     // MARK: Certificates
 
     func listCertificates(teamID: String) async throws -> [DeveloperCertificate] {
-        let response = try await post(path: "\(teamID)/listCertificates", parameters: [:])
-        let certificates = response["certificates"] as? [[String: Any]] ?? []
-        return certificates.compactMap { entry in
-            guard let serial = entry["serialNumber"] as? String else { return nil }
-            return DeveloperCertificate(name: entry["name"] as? String ?? "Certificate",
+        let data = try await sendServicesRequest(path: "certificates",
+                                                 parameters: ["filter[certificateType]": "IOS_DEVELOPMENT"],
+                                                 teamID: teamID,
+                                                 methodOverride: "GET")
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = json["data"] as? [[String: Any]] else {
+            return []
+        }
+        return items.compactMap { item in
+            let attributes = item["attributes"] as? [String: Any] ?? item
+            let serial = (attributes["serialNumber"] as? String)
+                ?? (attributes["serialNum"] as? String)
+                ?? ""
+            let content = Self.certificateContent(from: attributes)
+            return DeveloperCertificate(name: attributes["name"] as? String ?? "Certificate",
                                         serialNumber: serial,
-                                        certificateID: entry["certificateId"] as? String,
-                                        machineName: entry["machineName"] as? String,
-                                        expirationDate: entry["expirationDate"] as? Date,
-                                        certificateContent: entry["certificateContent"] as? Data)
+                                        certificateID: (item["id"] as? String) ?? (attributes["certificateId"] as? String),
+                                        machineName: attributes["machineName"] as? String,
+                                        expirationDate: Self.parseDate(attributes["expirationDate"]),
+                                        certificateContent: content)
         }
     }
 
     /// 提交 CSR，返回新生成的开发证书（含 DER 内容）。
     func submitCSR(teamID: String, csrPEM: String, machineName: String) async throws -> DeveloperCertificate {
-        let response = try await post(path: "\(teamID)/submitDevelopmentCSR",
-                                      parameters: ["csr": csrPEM, "machineName": machineName])
-        let entry = (response["certificate"] as? [String: Any]) ?? response
-        guard let serial = entry["serialNumber"] as? String,
-              let content = entry["certificateContent"] as? Data else {
+        let response = try await post(action: "ios/submitDevelopmentCSR.action",
+                                      parameters: ["csrContent": csrPEM,
+                                                   "machineId": UUID().uuidString,
+                                                   "machineName": machineName],
+                                      teamID: teamID)
+        let entry = (response["certRequest"] as? [String: Any]) ?? response
+        let attributes = entry["attributes"] as? [String: Any] ?? entry
+        guard let content = Self.certificateContent(from: attributes) else {
             throw AppleAuthError.protocolError("submitDevelopmentCSR 响应缺少证书内容")
         }
-        return DeveloperCertificate(name: entry["name"] as? String ?? "LoopSign Certificate",
+        let serial = (attributes["serialNumber"] as? String) ?? (attributes["serialNum"] as? String) ?? ""
+        return DeveloperCertificate(name: attributes["name"] as? String ?? "LoopSign Certificate",
                                     serialNumber: serial,
-                                    certificateID: entry["certificateId"] as? String,
-                                    machineName: entry["machineName"] as? String,
-                                    expirationDate: entry["expirationDate"] as? Date,
+                                    certificateID: (entry["id"] as? String) ?? (attributes["certificateId"] as? String),
+                                    machineName: attributes["machineName"] as? String,
+                                    expirationDate: Self.parseDate(attributes["expirationDate"]),
                                     certificateContent: content)
     }
 
     // MARK: App IDs & profiles
 
     func listAppIDs(teamID: String) async throws -> [AppIDRecord] {
-        let response = try await post(path: "\(teamID)/listAppIds", parameters: [:])
+        let response = try await post(action: "ios/listAppIds.action", parameters: [:], teamID: teamID)
         let appIDs = response["appIds"] as? [[String: Any]] ?? []
         return appIDs.compactMap { entry in
             guard let appIDID = Self.stringValue(entry["appIdId"]), !appIDID.isEmpty else { return nil }
             return AppIDRecord(appIDID: appIDID,
-                               identifier: entry["identifier"] as? String ?? entry["name"] as? String ?? "",
+                               identifier: entry["identifier"] as? String ?? "",
                                name: entry["name"] as? String ?? "")
         }
     }
 
     /// 免费账号没有创建 App ID 的权限，直接下载团队通配描述文件（覆盖所有 Bundle ID）。
     func downloadProfile(teamID: String, appIDID: String) async throws -> ProvisioningProfile {
-        let response = try await post(path: "\(teamID)/downloadTeamProvisioningProfile",
-                                      parameters: ["appIdId": appIDID])
-        guard let data = response["provisioningProfile"] as? Data else {
-            throw AppleAuthError.protocolError("downloadTeamProvisioningProfile 响应缺少 provisioningProfile")
+        let response = try await post(action: "ios/downloadTeamProvisioningProfile.action",
+                                      parameters: ["appIdId": appIDID],
+                                      teamID: teamID)
+        guard let entry = response["provisioningProfile"] as? [String: Any],
+              let data = entry["encodedProfile"] as? Data else {
+            throw AppleAuthError.protocolError("downloadTeamProvisioningProfile 响应缺少 encodedProfile")
         }
         return try ProvisioningProfile.parse(data)
     }
 
-    /// 下载团队下所有设备共享的开发描述文件（不区分 App ID）。
     func downloadTeamProfile(teamID: String) async throws -> ProvisioningProfile {
-        let response = try await post(path: "\(teamID)/downloadTeamProvisioningProfile", parameters: [:])
-        guard let data = response["provisioningProfile"] as? Data else {
-            throw AppleAuthError.protocolError("响应缺少 provisioningProfile")
+        let response = try await post(action: "ios/downloadTeamProvisioningProfile.action", parameters: [:], teamID: teamID)
+        guard let entry = response["provisioningProfile"] as? [String: Any],
+              let data = entry["encodedProfile"] as? Data else {
+            throw AppleAuthError.protocolError("响应缺少 encodedProfile")
         }
         return try ProvisioningProfile.parse(data)
     }
 
-    // MARK: Networking
+    // MARK: - 旧版 action 请求
 
-    private func post(path: String, parameters: [String: String]) async throws -> [String: Any] {
-        guard let headers = await anisette.current() else {
-            throw AppleAuthError.anisetteUnavailable((await anisette.lastError) ?? "本机 anisette 不可用")
+    private func post(action: String, parameters: [String: String], teamID: String?) async throws -> [String: Any] {
+        guard let url = URL(string: "\(ProtocolConstants.actionBase)\(action)?clientId=\(ProtocolConstants.clientID)") else {
+            throw AppleAuthError.network("无效地址 \(action)")
         }
-        guard let url = URL(string: "\(Endpoint.base)/\(path)") else {
-            throw AppleAuthError.network("无效地址 \(path)")
-        }
+        let body = try await makeBody(parameters: parameters, teamID: teamID)
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 30
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue("text/xml", forHTTPHeaderField: "Accept")
-        headers.apply(to: &request)
-        if !session.dsid.isEmpty {
-            request.setValue(session.dsid, forHTTPHeaderField: "X-Apple-ID-Session-Id")
+        request.httpBody = try PropertyListSerialization.data(fromPropertyList: body, format: .xml, options: 0)
+        request.setValue("text/x-xml-plist", forHTTPHeaderField: "Content-Type")
+        request.setValue("Xcode", forHTTPHeaderField: "User-Agent")
+        request.setValue("text/x-xml-plist", forHTTPHeaderField: "Accept")
+        try await applyDeveloperHeaders(to: &request)
+
+        let (data, response) = try await send(request)
+        if data.isEmpty { return [:] }
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? "未知"
+            throw AppleAuthError.protocolError("开发者服务响应不是 plist（Content-Type: \(contentType)，\(data.count) 字节）。")
         }
-        if !session.gsIdmsToken.isEmpty {
-            request.setValue(session.gsIdmsToken, forHTTPHeaderField: "X-Apple-GS-Token")
+        if let resultCode = Self.intValue(plist["resultCode"]), resultCode != 0 {
+            let message = (plist["userString"] as? String)
+                ?? (plist["resultString"] as? String)
+                ?? (plist["errorMessage"] as? String)
+                ?? "未知错误"
+            throw AppleAuthError.server(code: resultCode, message: message)
+        }
+        return plist
+    }
+
+    // MARK: - v1 JSON:API 请求（证书列表）
+
+    private func sendServicesRequest(path: String,
+                                     parameters: [String: String],
+                                     teamID: String?,
+                                     methodOverride: String) async throws -> Data {
+        guard let url = URL(string: "\(ProtocolConstants.servicesBase)\(path)?clientId=\(ProtocolConstants.clientID)") else {
+            throw AppleAuthError.network("无效地址 \(path)")
+        }
+        let body = try await makeBody(parameters: parameters, teamID: teamID)
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.httpBody = try PropertyListSerialization.data(fromPropertyList: body, format: .xml, options: 0)
+        request.setValue("application/vnd.api+json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Xcode", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/vnd.api+json", forHTTPHeaderField: "Accept")
+        request.setValue(methodOverride, forHTTPHeaderField: "X-HTTP-Method-Override")
+        try await applyDeveloperHeaders(to: &request)
+
+        let (data, _) = try await send(request)
+        return data
+    }
+
+    // MARK: - 公共构造
+
+    private func makeBody(parameters: [String: String], teamID: String?) async throws -> [String: Any] {
+        var body: [String: Any] = [
+            "clientId": ProtocolConstants.clientID,
+            "protocolVersion": ProtocolConstants.protocolVersion,
+            "requestId": UUID().uuidString.uppercased()
+        ]
+        if let teamID, !teamID.isEmpty { body["teamId"] = teamID }
+        for (key, value) in parameters { body[key] = value }
+        return body
+    }
+
+    /// 开发者服务认证头：Xcode 身份 + GrandSlam 会话令牌 + anisette 头族。
+    private func applyDeveloperHeaders(to request: inout URLRequest) async throws {
+        guard let headers = await anisette.current() else {
+            throw AppleAuthError.anisetteUnavailable((await anisette.lastError) ?? "本机 anisette 不可用")
         }
 
-        var allParameters = parameters
-        allParameters["clientId"] = clientID
-        request.httpBody = Self.formEncoded(allParameters)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
 
+        var values: [String: String] = [
+            "Accept-Language": "en-us",
+            "X-Apple-App-Info": ProtocolConstants.appInfo,
+            "X-Xcode-Version": ProtocolConstants.xcodeVersion,
+            "X-Apple-I-Identity-Id": session.dsid,
+            "X-Apple-GS-Token": session.authToken,
+            "X-Apple-I-MD": headers.oneTimePassword,
+            "X-Apple-I-MD-M": headers.machineID,
+            "X-Apple-I-MD-RINFO": headers.routingInfo,
+            "X-Mme-Device-Id": headers.deviceUniqueIdentifier,
+            "X-Apple-I-Client-Time": formatter.string(from: Date()),
+            "X-Apple-Locale": "en_US",
+            "X-Apple-I-Locale": "en_US",
+            "X-Apple-I-TimeZone": TimeZone.current.abbreviation() ?? "GMT"
+        ]
+        if !headers.localUserID.isEmpty { values["X-Apple-I-MD-LU"] = headers.localUserID }
+        if let clientInfo = headers.clientInfo, !clientInfo.isEmpty { values["X-MMe-Client-Info"] = clientInfo }
+        for (key, value) in values where !value.isEmpty {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+    }
+
+    private func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
         let data: Data
         let response: URLResponse
         do {
@@ -193,29 +300,37 @@ actor DeveloperServicesClient {
                 : "请检查网络后重试。"
             throw AppleAuthError.network("开发者服务 HTTP \(http.statusCode)：\(hint)")
         }
-        if data.isEmpty { return [:] }
-        guard let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
-            let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? "未知"
-            throw AppleAuthError.protocolError("开发者服务响应不是 plist（HTTP \(http.statusCode)，Content-Type: \(contentType)，\(data.count) 字节）。")
-        }
-
-        if let resultCode = Self.intValue(plist["resultCode"]), resultCode != 0 {
-            let message = (plist["userString"] as? String)
-                ?? (plist["resultString"] as? String)
-                ?? (plist["errorMessage"] as? String)
-                ?? "未知错误"
-            throw AppleAuthError.server(code: resultCode, message: message)
-        }
-        return plist
+        return (data, response)
     }
 
-    // MARK: Helpers
+    // MARK: - Helpers
 
     private static func parseDevice(_ entry: [String: Any]) -> RegisteredDevice? {
         guard let number = entry["deviceNumber"] as? String else { return nil }
         return RegisteredDevice(deviceNumber: number,
-                                deviceName: entry["deviceName"] as? String ?? "",
-                                deviceID: stringValue(entry["deviceId"]))
+                                deviceName: entry["name"] as? String ?? "",
+                                deviceID: entry["deviceClass"] as? String)
+    }
+
+    private static func certificateContent(from attributes: [String: Any]) -> Data? {
+        if let data = attributes["certContent"] as? Data { return data }
+        if let encoded = attributes["certificateContent"] as? String {
+            return Data(base64Encoded: encoded, options: .ignoreUnknownCharacters)
+        }
+        if let data = attributes["certificateContent"] as? Data { return data }
+        return nil
+    }
+
+    private static func parseDate(_ raw: Any?) -> Date? {
+        if let date = raw as? Date { return date }
+        if let number = raw as? NSNumber { return Date(timeIntervalSince1970: number.doubleValue / 1000) }
+        if let string = raw as? String {
+            let iso = ISO8601DateFormatter()
+            if let date = iso.date(from: string) { return date }
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return iso.date(from: string)
+        }
+        return nil
     }
 
     private static func stringValue(_ raw: Any?) -> String? {
@@ -229,15 +344,5 @@ actor DeveloperServicesClient {
         if let number = raw as? NSNumber { return number.intValue }
         if let string = raw as? String { return Int(string) }
         return nil
-    }
-
-    private static func formEncoded(_ parameters: [String: String]) -> Data {
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        let pairs = parameters.map { key, value -> String in
-            let encodedKey = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
-            let encodedValue = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
-            return "\(encodedKey)=\(encodedValue)"
-        }
-        return Data(pairs.joined(separator: "&").utf8)
     }
 }

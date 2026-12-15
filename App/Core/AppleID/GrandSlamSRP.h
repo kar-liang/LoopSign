@@ -35,6 +35,13 @@ int ls_srp_decrypt_spd(void *context,
                        uint8_t *plaintext, size_t plaintext_capacity,
                        size_t *plaintext_length);
 
+/// Decrypts the GrandSlam app-token blob (`et`): 3-byte "XYZ" prefix (also AAD) | 16-byte IV | ciphertext | 16-byte GCM tag.
+/// `key` is the `sk` field from the decrypted spd plist (32 bytes).
+int ls_aes_gcm_decrypt(const uint8_t *key, size_t key_length,
+                       const uint8_t *input, size_t input_length,
+                       uint8_t *output, size_t output_capacity,
+                       size_t *output_length);
+
 #ifdef __cplusplus
 }
 #endif

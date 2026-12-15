@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 // MARK: - Errors & models
 
@@ -175,14 +176,111 @@ actor GrandSlamClient {
         guard let spd = try? PropertyListSerialization.propertyList(from: spdData, format: nil) as? [String: Any] else {
             throw AppleAuthError.protocolError("SRP 已通过，但解密后的 spd 不是 plist 字典。")
         }
-        var normalizedResponse = completeResponse
-        normalizedResponse["spd"] = spd
-        let tokenBlock = spd.dictionary("Token")
+        let statusBlock = completeResponse.dictionary("Status")
         let adsid = (spd["adsid"] as? String) ?? ""
-        let gsToken = (tokenBlock["GsIdmsToken"] as? String)
-            ?? (spd["GsIdmsToken"] as? String)
-            ?? ""
-        return try interpret(normalizedResponse, appleID: appleID, adsid: adsid, gsToken: gsToken)
+        let gsToken = (spd["GsIdmsToken"] as? String) ?? ""
+
+        // AltSign 语义：Status.au == trustedDeviceSecondaryAuth 表示需要双重认证
+        if (statusBlock["au"] as? String) == "trustedDeviceSecondaryAuth" {
+            pending = Pending(appleID: appleID, adsid: adsid, gsIdmsToken: gsToken)
+            let phones = parsePhoneNumbers(statusBlock["trustedPhoneNumbers"])
+            let trustedCount = statusBlock.int("trustedDeviceCount", default: phones.isEmpty ? 1 : 0)
+            return .needsTwoFactor(TwoFactorChallenge(adsid: adsid,
+                                                      gsIdmsToken: gsToken,
+                                                      trustedDeviceCount: max(trustedCount, 1),
+                                                      trustedPhoneNumbers: phones))
+        }
+
+        guard !adsid.isEmpty, !gsToken.isEmpty else {
+            throw AppleAuthError.protocolError("解密后的 spd 缺少 adsid / GsIdmsToken。")
+        }
+        guard let sk = spd["sk"] as? Data, !sk.isEmpty,
+              let challenge = spd["c"] as? Data, !challenge.isEmpty else {
+            throw AppleAuthError.protocolError("解密后的 spd 缺少 sk / c，无法申请开发者服务令牌。")
+        }
+
+        // 用 spd 里的 sk / c 向 GrandSlam 申请 Xcode 开发者服务令牌（com.apple.gs.xcode.auth）
+        let appToken = try await fetchXcodeAppToken(sk: sk,
+                                                    adsid: adsid,
+                                                    gsIdmsToken: gsToken,
+                                                    challenge: challenge,
+                                                    anisette: headers)
+        pending = nil
+        return .authenticated(AppleIDSessionToken(appleID: appleID,
+                                                  dsid: adsid,
+                                                  authToken: appToken,
+                                                  adsid: adsid,
+                                                  gsIdmsToken: gsToken,
+                                                  accountName: (spd["acname"] as? String) ?? appleID,
+                                                  createdAt: Date()))
+    }
+
+    // MARK: - 开发者服务令牌（apptokens）
+
+    private static let xcodeAppIdentifier = "com.apple.gs.xcode.auth"
+
+    /// GrandSlam apptokens 流程：
+    /// checksum = HMAC-SHA256(key = spd.sk, data = "apptokens" + adsid + app)
+    /// 请求 { o: apptokens, u: adsid, app: [app], c: spd.c, t: GsIdmsToken, checksum, cpd }
+    /// 响应 et = "XYZ" + 16 字节 IV + AES-256-GCM(密文) + 16 字节 tag，密钥为 spd.sk，
+    /// 解密后 plist 的 t[app].token 即 X-Apple-GS-Token。
+    private func fetchXcodeAppToken(sk: Data,
+                                    adsid: String,
+                                    gsIdmsToken: String,
+                                    challenge: Data,
+                                    anisette: AnisetteHeaders) async throws -> String {
+        let app = Self.xcodeAppIdentifier
+        let checksum = Self.hmacSHA256(key: sk,
+                                       data: Data("apptokens".utf8) + Data(adsid.utf8) + Data(app.utf8))
+        let request: [String: Any] = [
+            "u": adsid,
+            "app": [app],
+            "c": challenge,
+            "t": gsIdmsToken,
+            "checksum": checksum,
+            "cpd": initialCPD(anisette: anisette),
+            "o": "apptokens"
+        ]
+        let response = try await post(path: "/grandslam/GsService2", body: request, anisette: anisette)
+        let status = response.dictionary("Status")
+        let ec = response.int("ec", default: status.int("ec", default: 0))
+        guard ec == 0 else {
+            let em = (response["em"] as? String) ?? (status["em"] as? String) ?? ""
+            throw AppleAuthError.server(code: ec, message: em.isEmpty ? "申请开发者服务令牌失败" : em)
+        }
+        guard let encrypted = response["et"] as? Data, !encrypted.isEmpty else {
+            throw AppleAuthError.protocolError("apptokens 响应缺少加密令牌 et。")
+        }
+        guard let plaintext = Self.aesGCMDecrypt(key: sk, blob: encrypted) else {
+            throw AppleAuthError.protocolError("解密开发者服务令牌失败（et 格式或密钥不匹配）。")
+        }
+        guard let plist = try? PropertyListSerialization.propertyList(from: plaintext, format: nil) as? [String: Any],
+              let tokenBlock = (plist["t"] as? [String: Any])?[app] as? [String: Any],
+              let token = tokenBlock["token"] as? String, !token.isEmpty else {
+            throw AppleAuthError.protocolError("开发者服务令牌内容格式异常。")
+        }
+        return token
+    }
+
+    private static func hmacSHA256(key: Data, data: Data) -> Data {
+        let mac = HMAC<SHA256>.authenticationCode(for: data, using: SymmetricKey(data: key))
+        return Data(mac)
+    }
+
+    private static func aesGCMDecrypt(key: Data, blob: Data) -> Data? {
+        var output = [UInt8](repeating: 0, count: max(blob.count, 64))
+        var outputLength = 0
+        let ok: Int32 = key.withUnsafeBytes { keyBytes in
+            blob.withUnsafeBytes { blobBytes in
+                output.withUnsafeMutableBufferPointer { out in
+                    ls_aes_gcm_decrypt(keyBytes.bindMemory(to: UInt8.self).baseAddress, key.count,
+                                       blobBytes.bindMemory(to: UInt8.self).baseAddress, blob.count,
+                                       out.baseAddress, out.count, &outputLength)
+                }
+            }
+        }
+        guard ok == 1, outputLength > 0, outputLength <= output.count else { return nil }
+        return Data(output.prefix(outputLength))
     }
 
     /// 请求向受信任设备推送验证码。
