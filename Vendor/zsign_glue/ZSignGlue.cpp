@@ -8,6 +8,7 @@
 #include <list>
 #include <set>
 #include <string>
+#include <vector>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -24,8 +25,8 @@ void LSSetError(char *buffer, size_t length, const std::string &message) {
     buffer[length - 1] = '\0';
 }
 
-std::list<std::string> LSSplitCSV(const char *csv) {
-    std::list<std::string> result;
+std::vector<std::string> LSSplitCSV(const char *csv) {
+    std::vector<std::string> result;
     if (csv == nullptr || *csv == '\0') { return result; }
     std::string current;
     for (const char *p = csv; *p != '\0'; ++p) {
@@ -140,8 +141,8 @@ extern "C" int LSZSignRun(const char *inputPath,
         bundle.m_bRemoveExtensions = (flags & LS_ZFLAG_REMOVE_EXTENSIONS) != 0;
         bundle.m_bInjectExtensions = (flags & LS_ZFLAG_INJECT_EXTENSIONS) != 0;
 
-        std::list<std::string> dylibs = LSSplitCSV(dylibPathsCSV);
-        std::set<std::string> removeDylibs;
+        std::vector<std::string> dylibs = LSSplitCSV(dylibPathsCSV);
+        std::vector<std::string> removeDylibs;
 
         const std::string bundleIdOverride = bundleID != nullptr ? bundleID : "";
         const std::string displayNameOverride = displayName != nullptr ? displayName : "";
