@@ -31,22 +31,6 @@ struct SignView: View {
         .onAppear {
             if appleIDInput.isEmpty { appleIDInput = account.account }
         }
-        .fileImporter(isPresented: $showImporter,
-                      allowedContentTypes: importTypes,
-                      allowsMultipleSelection: false) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else {
-                    viewModel.importError = "文件选择器没有返回所选文件，请再选一次。"
-                    return
-                }
-                Task { await viewModel.pickIPA(url: url) }
-            case .failure(let error):
-                let nsError = error as NSError
-                if nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError { return }
-                viewModel.importError = error.localizedDescription
-            }
-        }
     }
 
     private var importTypes: [UTType] {
@@ -309,7 +293,24 @@ struct SignView: View {
                 GlassButton(title: viewModel.metadata == nil ? "选择 IPA" : "更换 IPA",
                             systemImage: "folder.badge.plus",
                             isEnabled: !viewModel.isImporting) {
+                    viewModel.importError = nil
                     showImporter = true
+                }
+                .fileImporter(isPresented: $showImporter,
+                              allowedContentTypes: importTypes,
+                              allowsMultipleSelection: false) { result in
+                    switch result {
+                    case .success(let urls):
+                        guard let url = urls.first else {
+                            viewModel.importError = "文件选择器没有返回所选文件，请再选一次。"
+                            return
+                        }
+                        Task { await viewModel.pickIPA(url: url) }
+                    case .failure(let error):
+                        let nsError = error as NSError
+                        if nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError { return }
+                        viewModel.importError = error.localizedDescription
+                    }
                 }
                 if viewModel.metadata != nil {
                     GlassButton(title: "清除", systemImage: "trash") {
