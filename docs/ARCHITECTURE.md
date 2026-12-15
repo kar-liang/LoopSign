@@ -77,29 +77,31 @@ iOS 17+ 的设备服务（`remoted` 的 RSD 端口 49152 等）对「来自回�
 - 远程服务协议（anisette-v3-server 的 v1 接口）：`GET {base}/` 返回 JSON，键为 `X-Apple-I-MD`（OTP，base64）、`X-Apple-I-MD-M`（machineID，base64）、`X-Apple-I-MD-RINFO`、`X-Apple-I-MD-LU`、`X-Mme-Device-Id`、`X-Apple-I-SRL-NO`、`X-MMe-Client-Info` 等；默认 `https://ani.sidestore.io`，可在「设置 → Anisette」修改或换成自建服务；
 - 缓存文件在 App Group，可被扩展/调试注入。
 
-### 3.2 GrandSlam 登录
+### 3.2 GrandSlam 登录（SRP + apptokens）
 
-`GrandSlamClient`（actor）：
-- 请求应使用 `text/x-xml-plist`，XML plist 外层为 `{Header: {Version: 1.0.1}, Request: ...}`，响应载荷位于 `Response` 字典；
-- init 生成 2048-bit SRP 公钥 `A2k`，并从响应解析 `sp/s/B/c/i`；密码先经 SHA-256 与 `s2k` / `s2k_fo` 指定的 PBKDF2 派生，再计算 `M1`，不会作为请求字段发送；
-- complete 发送二进制 `M1`、`c`、`u` 和 CPD；客户端以常量时间比较校验 `M2`，再通过 SRP 会话密钥派生 AES-256-CBC 密钥解密 `spd` plist，读取 `DsPrsId` 和 `Token.GsIdmsToken`；SRP C 运算使用已链接的 OpenSSL BIGNUM；
-- 参考：[Grand Slam Authentication 协议图与字段](https://theapplewiki.com/wiki/Grand_Slam_Authentication)、[GSA SRP 示例实现](https://gist.github.com/JJTech0130/049716196f5f1751b8944d93e73d3452)。目前已用离线互操作向量分别验证 `s2k`、`s2k_fo`、M1/M2 与 SPD 解密；Apple 真实端点、CPD 接受情况及 2FA/token 仍需真机联调。
+`GrandSlamClient`（actor）与 `GrandSlamSRP.c`（OpenSSL）：
+- `POST https://gsa.apple.com/grandslam/GsService2`，XML plist 外层 `{Header:{Version:1.0.1}, Request:{...}}`；
+- **SRP**：`o=init` 发送 `A2k`（256 字节临时公钥）、`u`、`ps:[s2k, s2k_fo]`、`cpd`；用返回的 `s/B/c/sp/i` 计算 proof `M1`（`s2k_fo` 为 `PBKDF2-HMAC-SHA256`），`o=complete` 提交 `M1/c`；校验服务端 `M2`；
+- **解密 spd**：`spd` 为 AES-256-CBC/PKCS7，key/iv 由 SRP 会话密钥做 `HMAC-SHA256(sk, "extra data key:")` / `"extra data iv:"` 派生；解密后 plist 含 `adsid`、`GsIdmsToken`、`sk`、`c`；
+- **2FA**：`Status.au == "trustedDeviceSecondaryAuth"` 表示需要双重认证；
+- **apptokens（关键）**：用 `spd.sk` 计算 `checksum = HMAC-SHA256(sk, "apptokens" + adsid + "com.apple.gs.xcode.auth")`，发 `o=apptokens`（`u=adsid`、`app=[com.apple.gs.xcode.auth]`、`c=spd.c`、`t=GsIdmsToken`、`checksum`、`cpd`）；响应 `et` 的布局为 `"XYZ"`（3 字节，同时是 GCM AAD）+ 16 字节 IV + AES-256-GCM 密文 + 16 字节 tag，密钥为 `sk`（`ls_aes_gcm_decrypt`）；解密后 `t["com.apple.gs.xcode.auth"].token` 即开发者服务所需的 **`X-Apple-GS-Token`**；
+- 会话 token：`dsid = adsid`、`authToken = xcode app token`、`gsIdmsToken = GsIdmsToken`。会话与密码存入本机钥匙串（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）；令牌格式带版本号（`appleid.tokenVersion = 2`），旧版令牌启动时自动丢弃并静默重登。
 
-### 3.3 Developer Services
+### 3.3 Developer Services（对齐 AltSign 协议）
 
-`DeveloperServicesClient`（actor）所有调用走 `POST https://developerservices2.apple.com/services/v1/...`，表单编码 + anisette 头 + `X-Apple-ID-Session-Id` / `X-Apple-GS-Token`：
+`DeveloperServicesClient`（actor）：
+- 旧版 action 接口：`POST https://developerservices2.apple.com/services/QH65B2/{action}?clientId=XABBG36SBA`，请求体 XML plist：`{clientId, protocolVersion:"QH65B2", requestId, teamId?, ...参数}`，响应 XML plist（`resultCode != 0` 抛错）；
+- 认证头：`X-Apple-I-Identity-Id: dsid`、`X-Apple-GS-Token: xcode app token`、`X-Apple-App-Info: com.apple.gs.xcode.auth`、`X-Xcode-Version: 11.2 (11B41)`、`User-Agent: Xcode`、`Content-Type/Accept: text/x-xml-plist`，外加 anisette 头族与 `X-MMe-Client-Info`。
 
-| 方法 | 路径 | 参数 |
-| --- | --- | --- |
-| 团队列表 | `listTeams` | — |
-| 设备列表 | `{teamID}/listDevices` | — |
-| 注册设备 | `{teamID}/addDevice` | `deviceNumber`, `deviceName` |
-| 证书列表 | `{teamID}/listCertificates` | — |
-| 提交 CSR | `{teamID}/submitDevelopmentCSR` | `csr`, `machineName` |
-| App ID 列表 | `{teamID}/listAppIds` | — |
-| 下载描述文件 | `{teamID}/downloadTeamProvisioningProfile` | `appIdId` |
-
-响应为 XML plist；`resultCode != 0` 时抛 `AppleAuthError.server`。
+| 方法 | 路径 / action | 参数 | 解析 |
+| --- | --- | --- | --- |
+| 团队列表 | `listTeams.action` | — | `teams[]`: `teamId`, `name`, `type`, `memberships[].name` |
+| 设备列表 | `ios/listDevices.action` | — | `devices[]`: `deviceNumber`, `name`, `deviceClass` |
+| 注册设备 | `ios/addDevice.action` | `deviceNumber`, `name` | `devices[]` |
+| 证书列表 | v1 `certificates`（JSON:API，`X-HTTP-Method-Override: GET`） | `filter[certificateType]=IOS_DEVELOPMENT` | `data[].attributes`: `certificateContent`(base64), `serialNumber`, `name`, `machineName` |
+| 提交 CSR | `ios/submitDevelopmentCSR.action` | `csrContent`(PEM), `machineId`(UUID), `machineName` | `certRequest`: `certContent`/`certificateContent`, `serialNumber`, `name` |
+| App ID 列表 | `ios/listAppIds.action` | — | `appIds[]`: `appIdId`, `identifier`, `name` |
+| 下载描述文件 | `ios/downloadTeamProvisioningProfile.action` | `appIdId` | `provisioningProfile.encodedProfile`(Data) |
 
 ### 3.4 证书与 CSR
 
@@ -136,7 +138,7 @@ Apple 私有协议会随 iOS 版本变化，以下点位已集中在少量文件
 
 1. **Anisette**：本机 AuthKit 在侧载包上不可用（已实测「无法与帮助程序通信」），已改为自动回退远程 anisette 服务（默认 `https://ani.sidestore.io`，协议已按 anisette-v3-server 源码对齐）；`AKAnisetteProvisioningController` 字段映射仅作保留路径。
 2. **GrandSlam**（`GrandSlamClient.swift` / `GrandSlamSRP.c`）：离线 SRP `A2k/M1/M2`、派生与 SPD 解密已有互操作向量；真机继续校准 `cpd`、Apple 响应字段、2FA 触发判定码和最终 token。密码不得作为明文放入 `complete` 请求。
-3. **Developer Services**（`DeveloperServicesClient.swift`）：会话头（`X-Apple-ID-Session-Id`、`X-Apple-GS-Token`）、`resultCode` 错误码表、通配 App ID 字段名、`downloadTeamProvisioningProfile` 的返回键。
+3. ~~**Developer Services**~~：已按 AltSign 协议重写（`QH65B2` action + `X-Apple-I-Identity-Id` / `X-Apple-GS-Token` + Xcode 头）；剩余为真机验证各 action 返回字段。
 4. ~~**zsign 编译**（`scripts/build-zsign.sh`）~~：已在 CI 跑通 —— 需编译 `src/*.cpp`（排除 `zsign.cpp`）+ `src/common/*.cpp` + `src/third-party`（跳过 `iowin32.c`），OpenSSL 4.x 的平铺头文件通过 `openssl -> Headers` 软链暴露为 `<openssl/*.h>`，`SignFolder` 的 dylib 列表参数为 `std::vector<std::string>`。
 5. **RSD**（`RSDClient.swift`）：配对文件里 PSK / identity 的字段映射（当前 `host_public_key` 作 PSK、`device_public_key` 作 identity）、TLS-PSK 调用、RSDCheckin 帧格式（当前 4 字节小端长度 + 二进制 plist）。
 6. **installation_proxy**：AFC 上传路径与 `Install` 命令参数、进度状态机。
