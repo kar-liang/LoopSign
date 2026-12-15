@@ -30,6 +30,8 @@ jobs:
       - name: Build zsign xcframework
         id: zsign
         continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/build-zsign.sh
 
       - name: Fallback to zsign stub

@@ -19,18 +19,14 @@ final class LoopbackVPNManager {
     private(set) var stats: LoopbackStats?
 
     private var manager: NETunnelProviderManager?
-    private var statusObserver: NSObjectProtocol?
 
     init() {
-        statusObserver = NotificationCenter.default.addObserver(forName: .NEVPNStatusDidChange,
-                                                                object: nil,
-                                                                queue: .main) { [weak self] _ in
+        // 观察者随进程存活，无需移除；闭包弱引用 self，不构成循环引用。
+        NotificationCenter.default.addObserver(forName: .NEVPNStatusDidChange,
+                                               object: nil,
+                                               queue: .main) { [weak self] _ in
             Task { @MainActor in self?.syncStatus() }
         }
-    }
-
-    deinit {
-        if let statusObserver { NotificationCenter.default.removeObserver(statusObserver) }
     }
 
     // MARK: - Query

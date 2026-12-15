@@ -99,10 +99,19 @@ final class RSDClient {
         let tls = NWProtocolTLS.Options()
         // TLS-PSK：使用配对文件派生的预共享密钥（字段映射见 RemotePairingMaterial）
         let secOptions = tls.securityProtocolOptions
-        let pskData = material.psk.withUnsafeBytes { DispatchData(bytes: $0) }
-        let identityData = material.pskIdentity.withUnsafeBytes { DispatchData(bytes: $0) }
-        sec_protocol_options_add_pre_shared_key(secOptions, pskData, identityData)
+        if let psk = Self.dispatchData(copying: material.psk),
+           let identity = Self.dispatchData(copying: material.pskIdentity) {
+            sec_protocol_options_add_pre_shared_key(secOptions, psk, identity)
+        }
         return NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+    }
+
+    /// 把 Data 复制成 dispatch_data_t（destructor 传 nil 时系统会拷贝缓冲区）。
+    private static func dispatchData(copying data: Data) -> dispatch_data_t? {
+        data.withUnsafeBytes { buffer -> dispatch_data_t? in
+            guard let base = buffer.baseAddress, buffer.count > 0 else { return nil }
+            return dispatch_data_create(base, buffer.count, nil, nil)
+        }
     }
 
     private func connect(timeout: TimeInterval) async throws {
@@ -173,7 +182,7 @@ final class RSDClient {
 }
 
 /// 保证一次性回调只触发一次。
-private final class OnceGate {
+private final class OnceGate: @unchecked Sendable {
     private let lock = NSLock()
     private var finished = false
 

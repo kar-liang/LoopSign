@@ -46,12 +46,10 @@ enum LoopbackDiagnostics {
             }
             let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
 
-            func elapsed() -> Int { Int(Date().timeIntervalSince(start) * 1000) }
-
             connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
-                    let ms = elapsed()
+                    let ms = Int(Date().timeIntervalSince(start) * 1000)
                     connection.receive(minimumIncompleteLength: 1, maximumLength: 64) { data, _, _, _ in
                         let hex = data.map { bytes in bytes.prefix(24).map { String(format: "%02x", $0) }.joined(separator: " ") }
                         if gate.finish(LoopbackProbeResult(outcome: .connected, elapsedMilliseconds: ms, bannerHex: hex)) {
@@ -67,11 +65,11 @@ enum LoopbackDiagnostics {
                         connection.cancel()
                     }
                 case .waiting(let error):
-                    let result = LoopbackProbeResult(outcome: classify(error), elapsedMilliseconds: elapsed(), bannerHex: nil)
+                    let result = LoopbackProbeResult(outcome: classify(error), elapsedMilliseconds: Int(Date().timeIntervalSince(start) * 1000), bannerHex: nil)
                     if gate.finish(result) { continuation.resume(returning: result) }
                     connection.cancel()
                 case .failed(let error):
-                    let result = LoopbackProbeResult(outcome: classify(error), elapsedMilliseconds: elapsed(), bannerHex: nil)
+                    let result = LoopbackProbeResult(outcome: classify(error), elapsedMilliseconds: Int(Date().timeIntervalSince(start) * 1000), bannerHex: nil)
                     if gate.finish(result) { continuation.resume(returning: result) }
                     connection.cancel()
                 default:
@@ -80,7 +78,7 @@ enum LoopbackDiagnostics {
             }
             connection.start(queue: queue)
             queue.asyncAfter(deadline: .now() + timeout) {
-                let result = LoopbackProbeResult(outcome: .timeout, elapsedMilliseconds: elapsed(), bannerHex: nil)
+                let result = LoopbackProbeResult(outcome: .timeout, elapsedMilliseconds: Int(timeout * 1000), bannerHex: nil)
                 if gate.finish(result) { continuation.resume(returning: result) }
                 connection.cancel()
             }
@@ -102,7 +100,7 @@ enum LoopbackDiagnostics {
 }
 
 /// 保证 continuation 只被恢复一次。
-private final class ProbeGate {
+private final class ProbeGate: @unchecked Sendable {
     private let lock = NSLock()
     private var finished = false
 

@@ -21,8 +21,12 @@ fi
 
 echo "==> 准备 OpenSSL 头文件"
 if [ ! -d openssl-xcf ]; then
-  ASSET_URL="$(curl -fsSL https://api.github.com/repos/krzyzanowskim/OpenSSL/releases/latest \
-    | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((a["browser_download_url"] for a in d.get("assets", []) if a["name"].endswith(".zip")), ""))')"
+  AUTH_ARGS=()
+  if [ -n "${GH_TOKEN:-}" ]; then
+    AUTH_ARGS=(-H "Authorization: Bearer ${GH_TOKEN}")
+  fi
+  ASSET_URL="$(curl -fsSL "${AUTH_ARGS[@]}" https://api.github.com/repos/krzyzanowskim/OpenSSL/releases/latest \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); assets=d.get("assets", []); print(next((a["browser_download_url"] for a in assets if "xcframework" in a["name"].lower() and a["name"].endswith(".zip")), next((a["browser_download_url"] for a in assets if a["name"].endswith(".zip")), "")))')"
   if [ -z "$ASSET_URL" ]; then
     echo "无法解析 OpenSSL.xcframework 下载地址" >&2
     exit 1
