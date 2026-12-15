@@ -1,0 +1,59 @@
+name: Cloud Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: cloud-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Toolchain info
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build zsign xcframework
+        id: zsign
+        continue-on-error: true
+        run: bash scripts/build-zsign.sh
+
+      - name: Fallback to zsign stub
+        if: steps.zsign.outcome != 'success'
+        run: |
+          echo "::warning::zsign 源码构建失败，本次使用桩库（签名功能不可用）"
+          bash scripts/make-zsign-stub.sh
+
+      - name: Build unsigned IPA
+        run: bash scripts/build-unsigned-ipa.sh
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: LoopSign-unsigned-ipa
+          path: build/LoopSign-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload dSYMs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: LoopSign-dSYMs
+          path: build/DerivedData/Build/Products/Release-iphoneos/*.dSYM
+          if-no-files-found: ignore
+          retention-days: 7

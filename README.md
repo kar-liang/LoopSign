@@ -1,0 +1,96 @@
+# 回环签 · LoopSign
+
+iOS 原生 SwiftUI 侧载签名工具：**Apple ID 免费签名（ID 签） + 本地回环隧道 + 免电脑自动续签**。
+界面使用 iOS 26 Liquid Glass（`glassEffect` / `GlassEffectContainer` / `.buttonStyle(.glass*)`），低版本自动回退到超薄材质。
+
+> 目标：复刻 SideKite 的核心闭环 —— 导入 IPA → Apple ID 登录 → 申请证书/描述文件 → zsign 重签 → 本机回环安装 → 到期前自动续签，全程不需要电脑。
+
+## 当前状态（M1：回环 + 续签骨架）
+
+| 模块 | 状态 | 说明 |
+| --- | --- | --- |
+| 云构建流水线 | ✅ 可用 | GitHub Actions `macos-26` → 未签名 IPA（含 NetworkExtension） |
+| 本地回环 VPN 扩展 | ✅ 实现完成 | `PacketTunnelProvider` + 用户态 TCP 中继（10.7.0.1:port → 127.0.0.1:port） |
+| 回环管理 / 诊断 | ✅ 实现完成 | 连接/断开/按需保持、统计、TCP 探测、RSD 握手自检 |
+| Liquid Glass UI | ✅ 实现完成 | 首页 / 回环 / 签名 / 设置 四个页面 |
+| 自动续签引擎 + 后台调度 | ✅ 实现完成 | 到期前 36h 触发，BGProcessing + BGAppRefresh + 本地提醒 |
+| ID 签核心链路 | 🟡 已接通、待真机校准 | AuthKit 本机 anisette、GrandSlam 登录+2FA、developer services、CSR/证书、描述文件解析、zsign 桥接 |
+| 回环安装（RSD → installation_proxy） | 🟡 骨架 | TLS-PSK 握手 + RSDCheckin 已写；AFC 上传与 Install 调用是 M2 真机校准项 |
+| 自配对（iOS 27+） | ⏳ M3 | 导入配对文件已实现，App 内自我配对待做 |
+
+## 目录结构
+
+```
+LoopSign/
+├── project.yml                     XcodeGen 工程描述（App + 回环扩展）
+├── .github/workflows/cloud-build.yml   云构建：macos-26 → 未签名 IPA
+├── scripts/
+│   ├── build-zsign.sh              编译 zsign + OpenSSL 头 → Vendor/ZSign.xcframework
+│   ├── make-zsign-stub.sh          zsign 构建失败时的桩库（保证 App 仍可编译）
+│   ├── build-unsigned-ipa.sh       xcodegen + xcodebuild → build/LoopSign-unsigned.ipa
+│   └── make_icon.py                生成 1024 应用图标
+├── Shared/                         App 与扩展共用（回环常量、统计模型）
+├── LoopbackExtension/              NetworkExtension：PacketTunnelProvider + LoopbackRelay
+├── App/
+│   ├── LoopSignApp.swift / AppModel.swift
+│   ├── Theme/                      Liquid Glass 主题、玻璃卡片/按钮/胶囊、氛围背景
+│   ├── Features/                   Root / Home / Loop / Sign / Settings
+│   └── Core/
+│       ├── Loopback/               VPN 管理、回环探针
+│       ├── Pairing/                配对文件导入与校验
+│       ├── AppleID/                Anisette、GrandSlam、DeveloperServices、CSR、描述文件解析
+│       ├── Signing/                zsign 桥接、身份（证书+私钥）管理
+│       ├── Install/                InstallService、RSD 客户端、IdeviceInstaller
+│       ├── Renewal/                续签引擎、BGTask 调度
+│       ├── Store/                  记录/设置/日志存储、钥匙串
+│       └── Support/                ZIP 读取、IPA 元信息解析
+├── Vendor/zsign_glue/              zsign C 接口胶水（ZSignGlue.h/.cpp）与桩实现
+├── Resources/Assets.xcassets       图标与颜色
+└── docs/ARCHITECTURE.md            架构与协议细节、真机校准清单
+```
+
+## 云构建
+
+1. 把 `LoopSign/` 推到 GitHub 仓库（`main` 分支）。
+2. Actions 会自动运行 **Cloud Build**（也可手动 `workflow_dispatch`）。
+3. 产物：`LoopSign-unsigned-ipa`（未签名 `LoopSign.ipa`，含 `PlugIns/LoopSignLoopback.appex`）。
+
+流水线步骤：`xcodegen generate` → 尝试 `scripts/build-zsign.sh` 构建真实 zsign → 失败则退回桩库（App 仍可编译，签名功能提示不可用）→ `xcodebuild` 未签名 Release → 打包 IPA。
+
+### 关于签名权限（重要）
+
+内置回环 VPN 依赖两项 entitlement：`com.apple.developer.networking.networkextension`（packet-tunnel-provider）与 `com.apple.security.application-groups`。
+**免费 Apple ID 的描述文件不包含 Network Extension 权限**（SideKite 同样在文案里注明这一点）。因此：
+
+- **App 本体**：用带上述权限的证书签名（付费开发者账号 / 企业证书 / 越狱或 TrollStore 安装）→ 内置回环可用；
+- 若 App 本体只能用免费 ID 签：内置 VPN 无法启动，可改用**外部回环 VPN**（LocalDevVPN / StosVPN 等），App 仍按 `10.7.0.1:<port>` 访问设备服务；
+- **被签名的目标 App**：全部走 ID 签（免费 Apple ID，不需要任何证书文件）。
+
+## 自动续签流程
+
+```
+回环隧道在线 + Apple ID 已登录 + 配对文件就绪
+        │
+BGProcessing / 回环连接事件 / 手动触发（到期前 36h）
+        │
+① 刷新描述文件（developer services，免费账号 7 天有效期）
+② zsign 重签（证书 PEM + 私钥 PEM + 新描述文件）
+③ 回环安装（10.7.0.1:49152 → remoted → installation_proxy 覆盖安装）
+④ 更新记录：新到期时间、续签次数、下一轮后台任务
+```
+
+## 本地构建（需要 macOS + Xcode 26）
+
+```bash
+brew install xcodegen
+bash scripts/build-zsign.sh      # 或 bash scripts/make-zsign-stub.sh
+bash scripts/build-unsigned-ipa.sh
+```
+
+## 路线图
+
+- **M1（本次）**：工程骨架 + 云构建 + 回环隧道/中继 + 液态玻璃 UI + 续签引擎/调度 + ID 签链路（待校准）
+- **M2**：真机校准 Apple 门户字段与 RSD 帧格式；接通 `installation_proxy`（AFC 上传 → Install → Complete），让自动续签端到端跑通；OTA 本地安装服务器作为备选通道
+- **M3**：iOS 27 自配对（Bonjour 广播 + 实时活动验证码）、多应用批量续签、小组件/快捷指令（连接回环、续签全部）、Anisette 远程服务兜底
+
+更详细的设计与协议说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。

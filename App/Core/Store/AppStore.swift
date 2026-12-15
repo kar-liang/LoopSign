@@ -1,0 +1,98 @@
+import Foundation
+import Observation
+
+/// 已签应用记录、设置与续签日志的本地存储（App Group 容器内 JSON，主 App 与扩展均可读）。
+@MainActor
+@Observable
+final class AppStore {
+    private(set) var records: [SignedAppRecord] = []
+    private(set) var events: [RenewalEvent] = []
+    var settings: AppSettings = AppSettings() {
+        didSet { persistSettings() }
+    }
+
+    private let recordsURL = SharedContainer.fileURL(LoopbackConstants.recordsFileName)
+    private let settingsURL = SharedContainer.fileURL(LoopbackConstants.settingsFileName)
+    private let eventsURL = SharedContainer.fileURL("renewal-events.json")
+    private let maxEvents = 60
+
+    init() {
+        load()
+    }
+
+    func load() {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let data = try? Data(contentsOf: recordsURL),
+           let decoded = try? decoder.decode([SignedAppRecord].self, from: data) {
+            records = decoded
+        }
+        if let data = try? Data(contentsOf: settingsURL),
+           let decoded = try? decoder.decode(AppSettings.self, from: data) {
+            settings = decoded
+        }
+        if let data = try? Data(contentsOf: eventsURL),
+           let decoded = try? decoder.decode([RenewalEvent].self, from: data) {
+            events = decoded
+        }
+    }
+
+    func upsert(_ record: SignedAppRecord) {
+        if let index = records.firstIndex(where: { $0.id == record.id }) {
+            records[index] = record
+        } else {
+            records.insert(record, at: 0)
+        }
+        persistRecords()
+    }
+
+    func update(id: UUID, _ mutate: (inout SignedAppRecord) -> Void) {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        mutate(&records[index])
+        persistRecords()
+    }
+
+    func remove(id: UUID) {
+        records.removeAll { $0.id == id }
+        persistRecords()
+    }
+
+    func appendEvent(appName: String, message: String, success: Bool) {
+        events.insert(RenewalEvent(appName: appName, message: message, success: success), at: 0)
+        if events.count > maxEvents { events.removeLast(events.count - maxEvents) }
+        persistEvents()
+    }
+
+    var dueRecords: [SignedAppRecord] {
+        records.filter { $0.autoRenew && $0.nextRenewalAt <= Date() }
+    }
+
+    var nextRenewalDate: Date? {
+        records.filter(\.autoRenew).map(\.nextRenewalAt).min()
+    }
+
+    // MARK: - Persistence
+
+    private func persistRecords() {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(records) {
+            try? data.write(to: recordsURL, options: [.atomic, .completeFileProtection])
+        }
+    }
+
+    private func persistSettings() {
+        if let data = try? JSONEncoder().encode(settings) {
+            try? data.write(to: settingsURL, options: [.atomic, .completeFileProtection])
+        }
+    }
+
+    private func persistEvents() {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(events) {
+            try? data.write(to: eventsURL, options: [.atomic, .completeFileProtection])
+        }
+    }
+}

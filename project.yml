@@ -1,0 +1,77 @@
+name: LoopSign
+options:
+  bundleIdPrefix: com.loopsign
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  developmentLanguage: zh-Hans
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: ""
+    SWIFT_EMIT_LOC_STRINGS: YES
+
+targets:
+  LoopSign:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - "Info.plist"
+      - path: Shared
+      - path: Resources
+    dependencies:
+      - target: LoopSignLoopback
+        embed: true
+      - framework: Vendor/ZSign.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.loopsign.app
+        PRODUCT_NAME: LoopSign
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/LoopSign.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_OBJC_BRIDGING_HEADER: App/Core/LoopSign-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/Vendor/ZSign.xcframework/ios-arm64/Headers"
+        OTHER_LDFLAGS:
+          - "-lc++"
+          - "-lz"
+
+  LoopSignLoopback:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: LoopbackExtension
+        excludes:
+          - "Info.plist"
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.loopsign.app.loopback
+        PRODUCT_NAME: LoopSignLoopback
+        INFOPLIST_FILE: LoopbackExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: LoopbackExtension/LoopSignLoopback.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+
+schemes:
+  LoopSign:
+    build:
+      targets:
+        LoopSign: all
+        LoopSignLoopback: all
+    run:
+      config: Debug
+    archive:
+      config: Release

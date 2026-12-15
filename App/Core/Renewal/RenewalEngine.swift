@@ -1,0 +1,247 @@
+import Foundation
+import Observation
+
+/// 续签引擎：把「确保回环与登录 → 刷新描述文件 → zsign 重签 → 回环安装 → 更新记录」串成一条流水线。
+/// 首次 ID 签（`signAndInstall`）与到期自动续签（`runIfNeeded` / `renew`）共用同一套底层步骤。
+@MainActor
+@Observable
+final class RenewalEngine {
+
+    enum Phase: Equatable {
+        case idle
+        case preparing
+        case refreshingProfile
+        case signing
+        case installing
+        case finished
+        case failed(String)
+    }
+
+    struct Progress: Equatable {
+        var recordID: UUID?
+        var appName: String
+        var phase: Phase
+        var detail: String
+    }
+
+    private(set) var progress: Progress?
+    private(set) var isRunning = false
+    private(set) var lastRunAt: Date?
+
+    private let store: AppStore
+    private let account: AppleIDSession
+    private let vpn: LoopbackVPNManager
+    private let pairing: PairingStore
+    let identities = SigningIdentityService()
+    private let signer: IPASigning = ZSignSigner()
+    private let installer: IdeviceInstaller
+
+    init(store: AppStore, account: AppleIDSession, vpn: LoopbackVPNManager, pairing: PairingStore) {
+        self.store = store
+        self.account = account
+        self.vpn = vpn
+        self.pairing = pairing
+        self.installer = IdeviceInstaller(vpn: vpn, pairing: pairing)
+    }
+
+    // MARK: - 自动续签入口
+
+    /// 检查所有到期记录并逐个续签。后台任务、回环连接、手动刷新都走这里。
+    func runIfNeeded(force: Bool = false) async {
+        guard !isRunning else { return }
+        guard store.settings.autoRenewEnabled else {
+            lastRunAt = Date()
+            return
+        }
+        let due = store.records.filter { $0.autoRenew && (force || $0.nextRenewalAt <= Date()) }
+        guard !due.isEmpty else {
+            lastRunAt = Date()
+            return
+        }
+
+        isRunning = true
+        defer { isRunning = false; lastRunAt = Date() }
+
+        do {
+            try await ensureTransportReady()
+        } catch {
+            for record in due {
+                store.update(id: record.id) {
+                    $0.lastRenewalError = error.localizedDescription
+                    $0.lastRenewalAttemptAt = Date()
+                }
+                store.appendEvent(appName: record.name, message: "续签跳过：\(error.localizedDescription)", success: false)
+            }
+            progress = Progress(recordID: nil, appName: "", phase: .failed(error.localizedDescription), detail: error.localizedDescription)
+            return
+        }
+
+        for record in due {
+            await renew(record)
+        }
+        progress = Progress(recordID: nil, appName: "", phase: .finished, detail: "本轮续签完成")
+    }
+
+    /// 确保回环隧道在线、Apple ID 已登录、配对文件就绪。
+    func ensureTransportReady() async throws {
+        if vpn.status != .connected {
+            await vpn.connect()
+            for _ in 0..<12 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                await vpn.refresh()
+                if vpn.status == .connected { break }
+            }
+        }
+        guard vpn.status == .connected else { throw InstallError.loopbackNotConnected }
+
+        if account.token == nil {
+            let restored = await account.silentRelogin()
+            guard restored else { throw AppleAuthError.invalidCredentials }
+        }
+        await account.loadTeams()
+        guard pairing.hasPairing else { throw InstallError.pairingMissing }
+    }
+
+    // MARK: - 续签单个应用
+
+    func renew(_ record: SignedAppRecord) async {
+        progress = Progress(recordID: record.id, appName: record.name, phase: .preparing, detail: "准备续签")
+        var updated = record
+        updated.lastRenewalAttemptAt = Date()
+        store.upsert(updated)
+
+        do {
+            let inputURL = try originalURL(for: updated)
+            let result = try await prepareSignedIPA(appleID: updated.appleID, bundleID: updated.bundleID, inputURL: inputURL)
+
+            progress = Progress(recordID: record.id, appName: record.name, phase: .installing, detail: "覆盖安装到设备")
+            try await installer.install(ipaURL: result.signedURL, bundleID: updated.bundleID)
+
+            updated.signedIPAPath = result.signedURL.path
+            updated.profileUUID = result.profile.uuid
+            updated.profileName = result.profile.name
+            updated.profileExpiresAt = result.profile.expirationDate
+            updated.signedAt = Date()
+            updated.renewalCount += 1
+            updated.lastRenewalError = nil
+            store.upsert(updated)
+            store.appendEvent(appName: updated.name,
+                              message: "续签成功，新有效期至 \(Self.dateText(result.profile.expirationDate))",
+                              success: true)
+            progress = Progress(recordID: record.id, appName: record.name, phase: .finished, detail: "续签成功")
+        } catch {
+            updated.lastRenewalError = error.localizedDescription
+            store.upsert(updated)
+            store.appendEvent(appName: updated.name, message: "续签失败：\(error.localizedDescription)", success: false)
+            progress = Progress(recordID: record.id, appName: record.name, phase: .failed(error.localizedDescription), detail: error.localizedDescription)
+        }
+    }
+
+    // MARK: - 首次 ID 签
+
+    /// 导入 IPA → 申请证书/描述文件 → 重签名 → 安装 → 建立续签记录。
+    func signAndInstall(ipaURL: URL, appleID: String, teamID: String) async throws -> SignedAppRecord {
+        isRunning = true
+        defer { isRunning = false; lastRunAt = Date() }
+
+        let metadata = try IPAInspector.inspect(url: ipaURL)
+        progress = Progress(recordID: nil, appName: metadata.appName, phase: .preparing, detail: "检查签名环境")
+        try await ensureTransportReady()
+        guard !teamID.isEmpty else { throw AppleAuthError.protocolError("未选择开发团队") }
+
+        let result = try await prepareSignedIPA(appleID: appleID, bundleID: metadata.bundleID, inputURL: ipaURL)
+
+        progress = Progress(recordID: nil, appName: metadata.appName, phase: .installing, detail: "安装到设备")
+        try await installer.install(ipaURL: result.signedURL, bundleID: metadata.bundleID)
+
+        let record = SignedAppRecord(name: metadata.appName,
+                                     bundleID: metadata.bundleID,
+                                     version: metadata.version,
+                                     originalIPAPath: ipaURL.path,
+                                     signedIPAPath: result.signedURL.path,
+                                     appleID: appleID,
+                                     teamID: teamID,
+                                     profileUUID: result.profile.uuid,
+                                     profileName: result.profile.name,
+                                     signedAt: Date(),
+                                     profileExpiresAt: result.profile.expirationDate)
+        store.upsert(record)
+        store.appendEvent(appName: metadata.appName,
+                          message: "ID 签成功，有效期至 \(Self.dateText(result.profile.expirationDate))",
+                          success: true)
+        progress = Progress(recordID: record.id, appName: record.name, phase: .finished, detail: "签名并安装完成")
+        return record
+    }
+
+    // MARK: - 公共步骤
+
+    private struct SignedResult {
+        let profile: ProvisioningProfile
+        let signedURL: URL
+    }
+
+    private func prepareSignedIPA(appleID: String, bundleID: String, inputURL: URL) async throws -> SignedResult {
+        guard let token = account.token else { throw AppleAuthError.invalidCredentials }
+        let developer = account.makeDeveloperClient(token: token)
+
+        let teamID = account.selectedTeam?.teamID ?? account.selectedTeamID
+        guard !teamID.isEmpty else { throw AppleAuthError.protocolError("未选择开发团队") }
+        guard let udid = pairing.info?.udid, !udid.isEmpty else {
+            throw InstallError.pairingUnsupported("配对文件里没有设备 UDID")
+        }
+
+        // 1. 注册设备（已注册则跳过）
+        let devices = try await developer.listDevices(teamID: teamID)
+        if !devices.contains(where: { $0.deviceNumber.caseInsensitiveCompare(udid) == .orderedSame }) {
+            try await developer.registerDevice(teamID: teamID, udid: udid, name: "LoopSign")
+        }
+
+        // 2. 免费账号使用团队通配 App ID
+        let appIDs = try await developer.listAppIDs(teamID: teamID)
+        guard let wildcard = appIDs.first(where: { $0.identifier == "*" || $0.identifier.hasSuffix(".*") }) else {
+            throw AppleAuthError.protocolError("团队下没有可用的通配 App ID")
+        }
+
+        // 3. 下载并校验描述文件
+        progress = Progress(recordID: progress?.recordID, appName: progress?.appName ?? "", phase: .refreshingProfile, detail: "下载描述文件")
+        let profile = try await developer.downloadProfile(teamID: teamID, appIDID: wildcard.appIDID)
+        guard !profile.isExpired else { throw AppleAuthError.protocolError("下载到的描述文件已过期") }
+        guard profile.covers(bundleID: bundleID) else {
+            throw AppleAuthError.protocolError("描述文件不覆盖 \(bundleID)")
+        }
+
+        // 4. 证书 + 私钥
+        let identity = try await identities.ensureIdentity(appleID: appleID, teamID: teamID, developer: developer)
+        guard let keyPEM = identities.privateKeyPEM(appleID: appleID) else { throw IdentityError.keyMissing }
+
+        // 5. zsign 重签名
+        progress = Progress(recordID: progress?.recordID, appName: progress?.appName ?? "", phase: .signing, detail: "zsign 重签名")
+        let signedDirectory = SharedContainer.rootURL.appendingPathComponent("Signed", isDirectory: true)
+        try FileManager.default.createDirectory(at: signedDirectory, withIntermediateDirectories: true)
+        let outputURL = signedDirectory.appendingPathComponent("\(bundleID)-\(Int(Date().timeIntervalSince1970)).ipa")
+        let request = SigningRequest(inputURL: inputURL,
+                                     outputURL: outputURL,
+                                     materials: SigningMaterials(certificatePEM: identity.certificatePEM,
+                                                                 privateKeyPEM: keyPEM,
+                                                                 provisioningProfile: profile,
+                                                                 entitlementsPlist: nil),
+                                     options: SigningOptions(force: true))
+        let signedURL = try await signer.sign(request)
+        return SignedResult(profile: profile, signedURL: signedURL)
+    }
+
+    private func originalURL(for record: SignedAppRecord) throws -> URL {
+        let original = URL(fileURLWithPath: record.originalIPAPath)
+        if FileManager.default.fileExists(atPath: original.path) { return original }
+        let signed = URL(fileURLWithPath: record.signedIPAPath)
+        if FileManager.default.fileExists(atPath: signed.path) { return signed }
+        throw SigningError.invalidInput("原始 IPA 与已签名 IPA 都不存在，无法续签 \(record.name)。")
+    }
+
+    static func dateText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 HH:mm"
+        return formatter.string(from: date)
+    }
+}

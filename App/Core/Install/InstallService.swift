@@ -1,0 +1,27 @@
+import Foundation
+
+enum InstallError: LocalizedError {
+    case loopbackNotConnected
+    case pairingMissing
+    case pairingUnsupported(String)
+    case transport(String)
+    case protocolError(String)
+    case rejected(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .loopbackNotConnected: return "本地回环隧道未连接，无法访问设备安装服务。"
+        case .pairingMissing: return "尚未导入本机配对文件。"
+        case .pairingUnsupported(let reason): return "配对文件不可用：\(reason)"
+        case .transport(let message): return "回环传输失败：\(message)"
+        case .protocolError(let message): return "设备服务响应异常：\(message)"
+        case .rejected(let message): return "设备拒绝安装：\(message)"
+        }
+    }
+}
+
+/// 安装通道抽象：后续可替换为 OTA / 其他传输，而续签引擎不关心具体实现。
+protocol InstallService {
+    /// 安装（或覆盖安装）已签名 IPA。
+    func install(ipaURL: URL, bundleID: String) async throws
+}
