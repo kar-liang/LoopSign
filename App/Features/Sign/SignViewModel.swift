@@ -16,29 +16,21 @@ final class SignViewModel {
 
     private let importsDirectory = SharedContainer.rootURL.appendingPathComponent("Imports", isDirectory: true)
 
-    /// 把选中的 IPA 复制到 App Group 的 Imports 目录（原始文件可能位于临时沙盒），并读取元信息。
-    func pickIPA(url: URL) {
+    /// 后台复制并读取外部文件，避免文件提供方或 ZIP 校验阻塞界面。
+    func pickIPA(url: URL) async {
         importError = nil
         resultMessage = nil
         isImporting = true
         defer { isImporting = false }
 
         do {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-
-            try FileManager.default.createDirectory(at: importsDirectory, withIntermediateDirectories: true)
-            let safeName = url.lastPathComponent.replacingOccurrences(of: "/", with: "_")
-            let destination = importsDirectory.appendingPathComponent("\(UUID().uuidString.prefix(8))-\(safeName)")
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
-            }
-            try FileManager.default.copyItem(at: url, to: destination)
-
-            let inspected = try IPAInspector.inspect(url: destination)
-            metadata = inspected
-            pickedIPAName = safeName
-            pickedIPAURL = destination
+            let directory = importsDirectory
+            let imported = try await Task.detached(priority: .userInitiated) {
+                try IPAFileImport.copyAndInspect(from: url, to: directory)
+            }.value
+            metadata = imported.metadata
+            pickedIPAName = imported.fileName
+            pickedIPAURL = imported.fileURL
         } catch {
             metadata = nil
             pickedIPAName = nil
@@ -75,5 +67,64 @@ final class SignViewModel {
             resultSuccess = false
             resultMessage = error.localizedDescription
         }
+    }
+}
+
+private struct ImportedIPA: Sendable {
+    let fileName: String
+    let fileURL: URL
+    let metadata: IPAMetadata
+}
+
+private enum IPAFileImportError: LocalizedError {
+    case unsupportedFile
+    case noImportedFile
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedFile: return "请选择扩展名为 .ipa 的安装包。"
+        case .noImportedFile: return "没有读取到所选文件，请重试。"
+        }
+    }
+}
+
+private enum IPAFileImport {
+    static func copyAndInspect(from source: URL, to directory: URL) throws -> ImportedIPA {
+        guard source.pathExtension.lowercased() == "ipa" else {
+            throw IPAFileImportError.unsupportedFile
+        }
+
+        let hasScopedAccess = source.startAccessingSecurityScopedResource()
+        defer {
+            if hasScopedAccess { source.stopAccessingSecurityScopedResource() }
+        }
+
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fileName = source.lastPathComponent.replacingOccurrences(of: "/", with: "_")
+        let destination = directory.appendingPathComponent("\(UUID().uuidString.prefix(8))-\(fileName)")
+        var coordinationError: NSError?
+        var copyError: Error?
+        var imported: ImportedIPA?
+
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(readingItemAt: source, options: [], error: &coordinationError) { coordinatedURL in
+            do {
+                try FileManager.default.copyItem(at: coordinatedURL, to: destination)
+                do {
+                    let metadata = try IPAInspector.inspect(url: destination)
+                    imported = ImportedIPA(fileName: fileName, fileURL: destination, metadata: metadata)
+                } catch {
+                    try? FileManager.default.removeItem(at: destination)
+                    throw error
+                }
+            } catch {
+                copyError = error
+            }
+        }
+
+        if let coordinationError { throw coordinationError }
+        if let copyError { throw copyError }
+        guard let imported else { throw IPAFileImportError.noImportedFile }
+        return imported
     }
 }

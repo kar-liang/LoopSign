@@ -1,6 +1,6 @@
 import Foundation
 
-struct IPAMetadata: Equatable {
+struct IPAMetadata: Equatable, Sendable {
     var appName: String
     var bundleID: String
     var version: String

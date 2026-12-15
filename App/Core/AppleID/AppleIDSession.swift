@@ -13,11 +13,20 @@ final class AppleIDSession {
         case authenticated
         case failed(String)
     }
+    enum TeamLoadState: Equatable {
+        case idle
+        case loading
+        case loaded
+        case empty
+        case failed(String)
+    }
 
     private(set) var state: State = .idle
+    private(set) var teamLoadState: TeamLoadState = .idle
     private(set) var account: String = ""
     private(set) var token: AppleIDSessionToken?
     private(set) var teams: [DeveloperTeam] = []
+    private var isLoadingTeams = false
     var selectedTeamID: String = "" {
         didSet { SharedContainer.defaults.set(selectedTeamID, forKey: "appleid.team") }
     }
@@ -30,6 +39,9 @@ final class AppleIDSession {
         self.anisette = anisette
         self.client = GrandSlamClient(anisette: anisette)
         restore()
+        if token != nil {
+            Task { await loadTeams() }
+        }
     }
 
     var isAuthenticated: Bool { token != nil }
@@ -109,8 +121,10 @@ final class AppleIDSession {
 
     private func finishLogin(token: AppleIDSessionToken, password: String?) {
         self.token = token
+        teams = []
         persist(token: token, password: password)
         state = .authenticated
+        teamLoadState = .idle
         Task { await loadTeams() }
     }
 
@@ -158,18 +172,27 @@ final class AppleIDSession {
     // MARK: - Teams
 
     func loadTeams() async {
-        guard let token else { return }
+        guard let token else {
+            teamLoadState = .idle
+            return
+        }
+        guard !isLoadingTeams else { return }
+        isLoadingTeams = true
+        teamLoadState = .loading
+        defer { isLoadingTeams = false }
         let developer = makeDeveloperClient(token: token)
         do {
             let loaded = try await developer.listTeams()
+            guard self.token == token else { return }
             teams = loaded
             if selectedTeamID.isEmpty || !loaded.contains(where: { $0.teamID == selectedTeamID }) {
                 let preferred = SharedContainer.defaults.string(forKey: "appleid.team") ?? ""
                 selectedTeamID = loaded.first(where: { $0.teamID == preferred })?.teamID ?? loaded.first?.teamID ?? ""
             }
+            teamLoadState = loaded.isEmpty ? .empty : .loaded
         } catch {
-            // 团队列表失败不覆盖登录态，只在状态里体现
-            if token.appleID.isEmpty { state = .failed(error.localizedDescription) }
+            guard self.token == token else { return }
+            teamLoadState = .failed(error.localizedDescription)
         }
     }
 
@@ -189,6 +212,7 @@ final class AppleIDSession {
         teams = []
         selectedTeamID = ""
         state = .idle
+        teamLoadState = .idle
         Task { await client.reset() }
     }
 }

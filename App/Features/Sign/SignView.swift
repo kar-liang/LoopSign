@@ -36,8 +36,14 @@ struct SignView: View {
                       allowsMultipleSelection: false) { result in
             switch result {
             case .success(let urls):
-                if let url = urls.first { viewModel.pickIPA(url: url) }
+                guard let url = urls.first else {
+                    viewModel.importError = "文件选择器没有返回所选文件，请再选一次。"
+                    return
+                }
+                Task { await viewModel.pickIPA(url: url) }
             case .failure(let error):
+                let nsError = error as NSError
+                if nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError { return }
                 viewModel.importError = error.localizedDescription
             }
         }
@@ -143,9 +149,7 @@ struct SignView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(account.account)
                         .font(.subheadline.weight(.semibold))
-                    Text(account.selectedTeam.map { "团队：\($0.name)（\($0.teamID)）" } ?? "正在读取开发团队…")
-                        .font(.caption)
-                        .foregroundStyle(Color.lsSecondaryText)
+                    teamStatus
                 }
                 Spacer()
                 GlassButton(title: "退出", systemImage: "rectangle.portrait.and.arrow.right") {
@@ -159,6 +163,44 @@ struct SignView: View {
                     }
                 }
                 .pickerStyle(.menu)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var teamStatus: some View {
+        switch account.teamLoadState {
+        case .idle, .loading:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("正在读取开发团队…")
+            }
+            .font(.caption)
+            .foregroundStyle(Color.lsSecondaryText)
+        case .loaded:
+            if let team = account.selectedTeam {
+                Text("团队：\(team.name)（\(team.teamID)）")
+                    .font(.caption)
+                    .foregroundStyle(Color.lsSecondaryText)
+            }
+        case .empty:
+            VStack(alignment: .leading, spacing: 6) {
+                Text("没有读取到可用的开发团队。")
+                    .font(.caption)
+                    .foregroundStyle(Color.lsSecondaryText)
+                GlassButton(title: "重试读取", systemImage: "arrow.clockwise") {
+                    Task { await account.loadTeams() }
+                }
+            }
+        case .failed(let message):
+            VStack(alignment: .leading, spacing: 6) {
+                Text("开发团队读取失败：\(message)")
+                    .font(.caption)
+                    .foregroundStyle(LSTheme.rose)
+                    .fixedSize(horizontal: false, vertical: true)
+                GlassButton(title: "重试读取", systemImage: "arrow.clockwise") {
+                    Task { await account.loadTeams() }
+                }
             }
         }
     }
@@ -251,6 +293,16 @@ struct SignView: View {
                 Text(error)
                     .font(.caption)
                     .foregroundStyle(LSTheme.rose)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if viewModel.isImporting {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在复制并读取 IPA…")
+                        .font(.caption)
+                        .foregroundStyle(Color.lsSecondaryText)
+                }
             }
 
             HStack(spacing: 10) {

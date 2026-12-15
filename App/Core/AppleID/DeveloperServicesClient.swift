@@ -187,13 +187,16 @@ actor DeveloperServicesClient {
         guard let http = response as? HTTPURLResponse else {
             throw AppleAuthError.network("无 HTTP 响应")
         }
-        guard (200..<500).contains(http.statusCode) else {
-            throw AppleAuthError.network("HTTP \(http.statusCode)")
+        guard (200..<300).contains(http.statusCode) else {
+            let hint = [401, 403].contains(http.statusCode)
+                ? "登录态可能已失效，请重新登录后重试。"
+                : "请检查网络后重试。"
+            throw AppleAuthError.network("开发者服务 HTTP \(http.statusCode)：\(hint)")
         }
         if data.isEmpty { return [:] }
         guard let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
-            let preview = String(data: data.prefix(160), encoding: .utf8) ?? ""
-            throw AppleAuthError.protocolError("开发者服务响应不是 plist（HTTP \(http.statusCode)）：\(preview)")
+            let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? "未知"
+            throw AppleAuthError.protocolError("开发者服务响应不是 plist（HTTP \(http.statusCode)，Content-Type: \(contentType)，\(data.count) 字节）。")
         }
 
         if let resultCode = Self.intValue(plist["resultCode"]), resultCode != 0 {
