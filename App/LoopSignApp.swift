@@ -13,6 +13,7 @@ struct LoopSignApp: App {
                 .environment(model.pairing)
                 .environment(model.account)
                 .environment(model.engine)
+                .environment(model.anisette)
         }
     }
 }

@@ -25,6 +25,9 @@ public enum LoopbackConstants {
     public static let recordsFileName = "signed-apps.json"
     public static let settingsFileName = "settings.json"
     public static let anisetteVaultFileName = "anisette-vault.json"
+
+    /// 本机 AuthKit 拿不到 anisette 时的默认远程服务（anisette-v3-server 兼容，GET / 返回 X-Apple-I-MD* 头）。
+    public static let defaultAnisetteServer = "https://ani.sidestore.io"
 }
 
 public enum SharedContainer {

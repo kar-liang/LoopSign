@@ -6,9 +6,12 @@ struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(PairingStore.self) private var pairing
     @Environment(LoopbackVPNManager.self) private var vpn
+    @Environment(AnisetteVault.self) private var anisette
 
     @State private var showPairingImporter = false
     @State private var pairingMessage: String?
+    @State private var anisetteMessage: String?
+    @State private var isTestingAnisette = false
 
     var body: some View {
         @Bindable var store = store
@@ -17,6 +20,7 @@ struct SettingsView: View {
             VStack(spacing: LSTheme.stackSpacing) {
                 header
                 renewalSection(store: store)
+                anisetteSection(store: store)
                 backgroundSection
                 pairingSection
                 aboutSection
@@ -76,6 +80,62 @@ struct SettingsView: View {
             }
         }
         .tint(LSTheme.teal)
+    }
+
+    // MARK: - Anisette
+
+    private func anisetteSection(store: AppStore) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            GlassSectionHeader(title: "Anisette", subtitle: "Apple 登录风控数据；本机获取失败时自动改用远程服务")
+
+            TextField("https://ani.sidestore.io",
+                      text: Binding(get: { store.settings.anisetteServerURL }, set: { store.settings.anisetteServerURL = $0 }))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .font(.footnote.monospaced())
+                .padding(12)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            Text("留空使用默认公共服务 \(LoopbackConstants.defaultAnisetteServer)；也可填自建 anisette-v3 服务地址（GET / 返回 X-Apple-I-MD* JSON）。")
+                .font(.caption2)
+                .foregroundStyle(Color.lsSecondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let latest = anisette.latest {
+                infoRow("最近来源", latest.source == "remote" ? "远程服务" : "本机 AuthKit")
+                infoRow("获取时间", RenewalEngine.dateText(latest.capturedAt))
+            }
+
+            if let anisetteMessage {
+                Text(anisetteMessage)
+                    .font(.caption)
+                    .foregroundStyle(Color.lsSecondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            GlassButton(title: isTestingAnisette ? "测试中…" : "测试 anisette 获取",
+                        systemImage: "waveform.badge.magnifyingglass",
+                        isEnabled: !isTestingAnisette) {
+                runAnisetteTest()
+            }
+        }
+        .padding(LSTheme.cardPadding)
+        .glassCard(cornerRadius: LSTheme.cornerL)
+    }
+
+    private func runAnisetteTest() {
+        isTestingAnisette = true
+        anisetteMessage = nil
+        Task {
+            if let headers = await anisette.current() {
+                let source = headers.source == "remote" ? "远程服务" : "本机 AuthKit"
+                anisetteMessage = "成功：来源 \(source)，OTP 长度 \(headers.oneTimePassword.count)，机器标识长度 \(headers.machineID.count)"
+            } else {
+                anisetteMessage = "失败：\(anisette.lastError ?? "未知错误")"
+            }
+            isTestingAnisette = false
+        }
     }
 
     // MARK: - Background tasks

@@ -18,6 +18,7 @@ final class AppStore {
 
     init() {
         load()
+        syncSharedDefaults()
     }
 
     func load() {
@@ -86,6 +87,12 @@ final class AppStore {
         if let data = try? JSONEncoder().encode(settings) {
             try? data.write(to: settingsURL, options: [.atomic, .completeFileProtection])
         }
+        syncSharedDefaults()
+    }
+
+    /// 把需要跨模块读取的设置同步到共享 UserDefaults（AnisetteVault 直接读这里）。
+    private func syncSharedDefaults() {
+        SharedContainer.defaults.set(settings.anisetteServerURL, forKey: "anisette.serverURL")
     }
 
     private func persistEvents() {

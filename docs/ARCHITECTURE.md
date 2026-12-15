@@ -72,8 +72,10 @@ iOS 17+ 的设备服务（`remoted` 的 RSD 端口 49152 等）对「来自回�
 ### 3.1 Anisette
 
 - `AnisetteBridge.m` 通过 `dlopen` 加载 `AuthKit.framework`，用 `AKAnisetteProvisioningController` 在本机取 anisette 数据（同步 `anisetteDataWithError:` 优先，回退 `anisetteDataWithCompletion:`），KVC 读取 `machineID / oneTimePassword / routingInfo / localUserID / deviceUniqueIdentifier / deviceSerialNumber`；
-- `AnisetteHeaders.apply(to:)` 写入标准请求头：`X-Apple-I-MD`、`X-Apple-I-MD-M`、`X-Apple-I-MD-RINFO`、`X-Apple-I-MD-LU`、`X-Mme-Device-Id`、`X-Apple-I-SRL-NO`、`X-Apple-I-Client-Time`、`X-Apple-I-TimeZone`、`X-Apple-Locale`；
-- `AnisetteVault` 实时值优先，失败退回 5 分钟内缓存；缓存文件在 App Group，可被扩展/调试注入。
+- `AnisetteHeaders.apply(to:)` 写入标准请求头：`X-Apple-I-MD`（= oneTimePassword）、`X-Apple-I-MD-M`（= machineID）、`X-Apple-I-MD-RINFO`、`X-Apple-I-MD-LU`、`X-Mme-Device-Id`、`X-Apple-I-SRL-NO`、`X-Apple-I-Client-Time`、`X-Apple-I-TimeZone`、`X-Apple-Locale`、`X-MMe-Client-Info`（远程服务提供时）。**方向别写反**：MD 放 OTP、MD-M 放机器标识；
+- 真机实测：未带 AuthKit 私有 entitlement 的侧载包调用 `AKAnisetteProvisioningController` 会报「无法与帮助程序通信」（akd XPC 被拒）。因此 `AnisetteVault.current()` 的顺序是：**本机 AuthKit → 远程 anisette 服务 → 5 分钟内缓存**；
+- 远程服务协议（anisette-v3-server 的 v1 接口）：`GET {base}/` 返回 JSON，键为 `X-Apple-I-MD`（OTP，base64）、`X-Apple-I-MD-M`（machineID，base64）、`X-Apple-I-MD-RINFO`、`X-Apple-I-MD-LU`、`X-Mme-Device-Id`、`X-Apple-I-SRL-NO`、`X-MMe-Client-Info` 等；默认 `https://ani.sidestore.io`，可在「设置 → Anisette」修改或换成自建服务；
+- 缓存文件在 App Group，可被扩展/调试注入。
 
 ### 3.2 GrandSlam 登录
 
@@ -132,7 +134,7 @@ iOS 17+ 的设备服务（`remoted` 的 RSD 端口 49152 等）对「来自回�
 
 Apple 私有协议会随 iOS 版本变化，以下点位已集中在少量文件里，需在真机上用抓包/日志校准：
 
-1. **Anisette**（`AnisetteBridge.m`）：确认 `AKAnisetteProvisioningController` 的方法名与 `AKAnisetteData` 字段；必要时接入自建 anisette v3 服务。
+1. **Anisette**：本机 AuthKit 在侧载包上不可用（已实测「无法与帮助程序通信」），已改为自动回退远程 anisette 服务（默认 `https://ani.sidestore.io`，协议已按 anisette-v3-server 源码对齐）；`AKAnisetteProvisioningController` 字段映射仅作保留路径。
 2. **GrandSlam**（`GrandSlamClient.swift`）：`cpd` 字段（`password` 位置）、2FA 触发判定码（`ec == -20230 / 1`、`Status.trustedDeviceCount`）、成功响应里 `dsid / authToken` 的键名。
 3. **Developer Services**（`DeveloperServicesClient.swift`）：会话头（`X-Apple-ID-Session-Id`、`X-Apple-GS-Token`）、`resultCode` 错误码表、通配 App ID 字段名、`downloadTeamProvisioningProfile` 的返回键。
 4. ~~**zsign 编译**（`scripts/build-zsign.sh`）~~：已在 CI 跑通 —— 需编译 `src/*.cpp`（排除 `zsign.cpp`）+ `src/common/*.cpp` + `src/third-party`（跳过 `iowin32.c`），OpenSSL 4.x 的平铺头文件通过 `openssl -> Headers` 软链暴露为 `<openssl/*.h>`，`SignFolder` 的 dylib 列表参数为 `std::vector<std::string>`。
