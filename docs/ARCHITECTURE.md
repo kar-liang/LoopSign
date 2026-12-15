@@ -144,3 +144,10 @@ Apple 私有协议会随 iOS 版本变化，以下点位已集中在少量文件
 - App 与扩展都需要 `packet-tunnel-provider` + App Group entitlement，必须用带这些权限的证书签名；免费 Apple ID 签的 App 本体无法启用内置 VPN（与 SideKite 的限制一致），此时可接外部回环 VPN；
 - 免费 Apple ID 描述文件 7 天有效、最多 3 个 App、证书 1 年有效；
 - 后台执行时间由系统调度，`BGProcessingTask` 不保证准点，所以采用「提前 36 小时 + 多触发点」策略。
+
+## 8. 已知坑：OpenSSL 是动态框架，必须嵌入
+
+krzyzanowskim/OpenSSL 的 `OpenSSL.xcframework` 是**动态** framework。链接后主程序会带 `@rpath/OpenSSL.framework/OpenSSL` 依赖，
+若 `project.yml` 里 `embed: false`，App 包内没有 `Frameworks/OpenSSL.framework`，启动时 dyld 找不到库会**秒退**。
+因此 `Vendor/OpenSSL.xcframework` 必须 `embed: true`（产物里应有 `Payload/LoopSign.app/Frameworks/OpenSSL.framework/OpenSSL`）。
+桩版 OpenSSL 是静态库，不存在此问题 —— 这也是为什么早期用桩库构建时没有暴露。
