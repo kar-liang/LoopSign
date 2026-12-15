@@ -91,8 +91,11 @@ done
 
 echo "==> 编译 third-party（zlib / minizip）"
 while IFS= read -r -d '' file; do
-  index=$((index + 1))
   base="$(basename "$file")"
+  case "$base" in
+    iowin32*|*win32*) continue ;;   # Windows 专用实现，iOS 不需要
+  esac
+  index=$((index + 1))
   case "$file" in
     *.c)   "$CC" $FLAGS $INCLUDES -c "$file" -o "$OBJ/t_${index}_${base%.c}.o" ;;
     *.cpp) "$CXX" $FLAGS -std=c++17 $INCLUDES -c "$file" -o "$OBJ/t_${index}_${base%.cpp}.o" ;;
