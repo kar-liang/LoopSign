@@ -89,6 +89,13 @@ for file in "$SRC"/*.cpp; do
   "$CXX" $FLAGS -std=c++17 $INCLUDES -c "$file" -o "$OBJ/z_${index}_${name%.cpp}.o"
 done
 
+echo "==> 编译 common 源码（archive / log / sha / fs / json / util / timer）"
+for file in "$SRC"/common/*.cpp; do
+  name="$(basename "$file")"
+  index=$((index + 1))
+  "$CXX" $FLAGS -std=c++17 $INCLUDES -c "$file" -o "$OBJ/c_${index}_${name%.cpp}.o"
+done
+
 echo "==> 编译 third-party（zlib / minizip）"
 while IFS= read -r -d '' file; do
   base="$(basename "$file")"
