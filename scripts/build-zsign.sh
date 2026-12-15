@@ -62,7 +62,9 @@ if [ -z "$OPENSSL_HEADERS" ]; then
   done
 fi
 if [ -z "$OPENSSL_HEADERS" ]; then
-  echo "找不到含 openssl/pem.h 的头文件目录" >&2
+  echo "找不到含 openssl/pem.h 的头文件目录，OpenSSL 包结构：" >&2
+  find "$OPENSSL_OUT" -maxdepth 4 | sed "s|$OPENSSL_OUT||" | head -80 >&2
+  find "$OPENSSL_OUT" -name 'pem.h' | head -10 >&2
   exit 1
 fi
 echo "    OpenSSL headers: $OPENSSL_HEADERS"
