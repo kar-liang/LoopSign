@@ -47,27 +47,28 @@ if [ ! -d "$OPENSSL_OUT" ]; then
   cp -R "$FOUND" "$OPENSSL_OUT"
 fi
 
-# 取包含 openssl/pem.h 的头文件目录（优先 ios-arm64 切片）
-OPENSSL_HEADERS=""
-for candidate in $(find "$OPENSSL_OUT" -type d -name Headers); do
-  case "$candidate" in
-    *ios-arm64/OpenSSL.framework/Headers)
-      if [ -f "$candidate/openssl/pem.h" ]; then OPENSSL_HEADERS="$candidate"; break; fi
-      ;;
-  esac
+# OpenSSL 4.x 的 xcframework 里 Headers 是平铺的（bio.h、pem.h…），而 zsign 用 <openssl/xxx.h> 引用；
+# 这里建一个 openssl -> 实际头文件目录 的软链，统一成 <openssl/...> 形式。
+SRC_HEADERS=""
+for candidate in "$OPENSSL_OUT"/ios-arm64/OpenSSL.framework/Headers "$OPENSSL_OUT"/*/OpenSSL.framework/Headers; do
+  if [ -f "$candidate/openssl/pem.h" ] || [ -f "$candidate/pem.h" ]; then
+    SRC_HEADERS="$candidate"
+    break
+  fi
 done
-if [ -z "$OPENSSL_HEADERS" ]; then
-  for candidate in $(find "$OPENSSL_OUT" -type d -name Headers); do
-    if [ -f "$candidate/openssl/pem.h" ]; then OPENSSL_HEADERS="$candidate"; break; fi
-  done
-fi
-if [ -z "$OPENSSL_HEADERS" ]; then
-  echo "找不到含 openssl/pem.h 的头文件目录，OpenSSL 包结构：" >&2
-  find "$OPENSSL_OUT" -maxdepth 4 | sed "s|$OPENSSL_OUT||" | head -80 >&2
-  find "$OPENSSL_OUT" -name 'pem.h' | head -10 >&2
+if [ -z "$SRC_HEADERS" ]; then
+  echo "找不到 OpenSSL 头文件目录，包结构：" >&2
+  find "$OPENSSL_OUT" -maxdepth 3 | sed "s|$OPENSSL_OUT||" | head -40 >&2
   exit 1
 fi
-echo "    OpenSSL headers: $OPENSSL_HEADERS"
+if [ -f "$SRC_HEADERS/openssl/pem.h" ]; then
+  OPENSSL_HEADERS="$SRC_HEADERS"
+else
+  OPENSSL_HEADERS="$WORK/openssl-include"
+  rm -rf "$OPENSSL_HEADERS" && mkdir -p "$OPENSSL_HEADERS"
+  ln -s "$SRC_HEADERS" "$OPENSSL_HEADERS/openssl"
+fi
+echo "    OpenSSL headers: $SRC_HEADERS -> $OPENSSL_HEADERS"
 
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 CXX="$(xcrun --sdk iphoneos -f clang++)"
