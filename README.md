@@ -14,7 +14,7 @@ iOS 原生 SwiftUI 侧载签名工具：**Apple ID 免费签名（ID 签） + �
 | 回环管理 / 诊断 | ✅ 实现完成 | 连接/断开/按需保持、统计、TCP 探测、RSD 握手自检 |
 | Liquid Glass UI | ✅ 实现完成 | 首页 / 回环 / 签名 / 设置 四个页面 |
 | 自动续签引擎 + 后台调度 | ✅ 实现完成 | 到期前 36h 触发，BGProcessing + BGAppRefresh + 本地提醒 |
-| ID 签核心链路 | 🟡 已接通、待真机校准 | anisette（本机 AuthKit → 远程服务自动回退）、GrandSlam 登录+2FA、developer services、CSR/证书、描述文件解析、zsign 桥接 |
+| ID 签核心链路 | 🟡 SRP 已接入，待 Apple 真机联调 | GrandSlam 已实现 A2k、s2k/s2k_fo 派生、M1/M2 双向校验与 SPD 解密；密码只用于本地派生，不会发送明文 |
 | 回环安装（RSD → installation_proxy） | 🟡 骨架 | TLS-PSK 握手 + RSDCheckin 已写；AFC 上传与 Install 调用是 M2 真机校准项 |
 | 自配对（iOS 27+） | ⏳ M3 | 导入配对文件已实现，App 内自我配对待做 |
 

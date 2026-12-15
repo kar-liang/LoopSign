@@ -58,7 +58,7 @@ enum AuthenticationOutcome: Sendable {
 
 /// GrandSlam（gsa.apple.com）认证客户端：账号密码登录 + 双重认证（受信任设备推送 / 短信验证码）。
 ///
-/// 请求体为 XML plist：`{ "o": "init" | "complete", "cpd": { ... } }`，
+/// 请求体为封装 XML plist：init 发送 `A2k/u/ps`，complete 发送 `M1/c/u`，两步均带 CPD；
 /// 每个请求都附带 anisette 头族（X-Apple-I-MD*）。
 /// 说明：Apple 的私有认证协议会随系统版本变化，所有路径与字段集中在本文件，便于按实测响应校准。
 actor GrandSlamClient {
@@ -87,28 +87,102 @@ actor GrandSlamClient {
 
     // MARK: Public flow
 
-    /// 第一步：账号 + 密码。可能直接成功，也可能返回双重认证挑战。
+    /// GrandSlam 使用 SRP 双向证明；密码只用于本地派生，不会放入网络请求。
     func authenticate(appleID: String, password: String) async throws -> AuthenticationOutcome {
         let headers = try await currentAnisette()
+        guard let srp = ls_srp_create() else {
+            throw AppleAuthError.protocolError("当前构建未包含 OpenSSL SRP 支持，无法安全登录。")
+        }
+        defer { ls_srp_destroy(srp) }
+
+        var a2kBytes = [UInt8](repeating: 0, count: 256)
+        var a2kLength = 0
+        let didStart = a2kBytes.withUnsafeMutableBufferPointer { buffer in
+            ls_srp_begin(srp, buffer.baseAddress, buffer.count, &a2kLength)
+        }
+        guard didStart == 1, (1...a2kBytes.count).contains(a2kLength) else {
+            throw AppleAuthError.protocolError("无法初始化 GrandSlam SRP 临时密钥。")
+        }
 
         let initResponse = try await post(path: "/grandslam/GsService2",
-                                          body: ["o": "init", "cpd": initialCPD(appleID: appleID)],
+                                          body: ["A2k": Data(a2kBytes.prefix(a2kLength)),
+                                                 "o": "init",
+                                                 "u": appleID,
+                                                 "ps": ["s2k", "s2k_fo"],
+                                                 "cpd": initialCPD(anisette: headers)],
                                           anisette: headers)
         try assertNoError(initResponse)
-        let spd = initResponse.dictionary("spd")
-        guard let adsid = spd["adsid"] as? String, !adsid.isEmpty else {
-            throw AppleAuthError.protocolError("init 响应缺少 adsid")
+
+        guard let salt = initResponse["s"] as? Data,
+              let serverB = initResponse["B"] as? Data,
+              let challenge = initResponse["c"] as? String,
+              let protocolName = initResponse["sp"] as? String,
+              let iterations = initResponse.intValue("i"),
+              !salt.isEmpty, !serverB.isEmpty, !challenge.isEmpty else {
+            throw AppleAuthError.protocolError("GrandSlam init 响应缺少 SRP 挑战字段（s、B、c、sp、i）。")
         }
-        let gsToken = spd["GsIdmsToken"] as? String ?? ""
-        pending = Pending(appleID: appleID, adsid: adsid, gsIdmsToken: gsToken)
 
-        var completeCPD = baseCPD(appleID: appleID, adsid: adsid, gsToken: gsToken)
-        completeCPD["password"] = password
-
+        let proof = try makeSRPProof(context: srp,
+                                     appleID: appleID,
+                                     password: password,
+                                     protocolName: protocolName,
+                                     salt: salt,
+                                     iterations: iterations,
+                                     serverB: serverB)
         let completeResponse = try await post(path: "/grandslam/GsService2",
-                                              body: ["o": "complete", "cpd": completeCPD],
+                                              body: ["M1": proof,
+                                                     "c": challenge,
+                                                     "o": "complete",
+                                                     "u": appleID,
+                                                     "cpd": initialCPD(anisette: headers)],
                                               anisette: headers)
-        return try interpret(completeResponse, appleID: appleID, adsid: adsid, gsToken: gsToken)
+        let completionStatus = completeResponse.dictionary("Status")
+        let completionCode = completeResponse.int("ec", default: completionStatus.int("ec", default: 0))
+        if completionCode != 0 && completionCode != -20230 && completionCode != 1 {
+            try assertNoError(completeResponse)
+        }
+
+        guard let serverM2 = completeResponse["M2"] as? Data else {
+            throw AppleAuthError.protocolError("GrandSlam complete 响应缺少服务端证明 M2。")
+        }
+        let verifiedM2 = serverM2.withUnsafeBytes { bytes in
+            ls_srp_verify_m2(srp, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+        }
+        guard verifiedM2 == 1 else {
+            throw AppleAuthError.protocolError("GrandSlam 服务端证明 M2 校验失败，已拒绝建立会话。")
+        }
+
+        guard let encryptedSPD = completeResponse["spd"] as? Data, !encryptedSPD.isEmpty else {
+            throw AppleAuthError.protocolError("SRP 已通过，但响应缺少加密的会话数据 spd。")
+        }
+        var plaintextSPD = [UInt8](repeating: 0, count: encryptedSPD.count + 32)
+        var plaintextLength = 0
+        let decrypted = encryptedSPD.withUnsafeBytes { ciphertext in
+            plaintextSPD.withUnsafeMutableBufferPointer { plaintext in
+                ls_srp_decrypt_spd(srp,
+                                   ciphertext.bindMemory(to: UInt8.self).baseAddress,
+                                   ciphertext.count,
+                                   plaintext.baseAddress,
+                                   plaintext.count,
+                                   &plaintextLength)
+            }
+        }
+        guard decrypted == 1, (1...plaintextSPD.count).contains(plaintextLength) else {
+            throw AppleAuthError.protocolError("SRP 已通过，但解密会话数据 spd 失败。")
+        }
+        let spdData = Data(plaintextSPD.prefix(plaintextLength))
+        for index in plaintextSPD.indices { plaintextSPD[index] = 0 }
+        guard let spd = try? PropertyListSerialization.propertyList(from: spdData, format: nil) as? [String: Any] else {
+            throw AppleAuthError.protocolError("SRP 已通过，但解密后的 spd 不是 plist 字典。")
+        }
+        var normalizedResponse = completeResponse
+        normalizedResponse["spd"] = spd
+        let tokenBlock = spd.dictionary("Token")
+        let adsid = (spd["adsid"] as? String) ?? ""
+        let gsToken = (tokenBlock["GsIdmsToken"] as? String)
+            ?? (spd["GsIdmsToken"] as? String)
+            ?? ""
+        return try interpret(normalizedResponse, appleID: appleID, adsid: adsid, gsToken: gsToken)
     }
 
     /// 请求向受信任设备推送验证码。
@@ -162,14 +236,83 @@ actor GrandSlamClient {
         pending = nil
     }
 
+    private func makeSRPProof(context: UnsafeMutableRawPointer,
+                              appleID: String,
+                              password: String,
+                              protocolName: String,
+                              salt: Data,
+                              iterations: Int,
+                              serverB: Data) throws -> Data {
+        guard iterations > 0, iterations <= 1_000_000 else {
+            throw AppleAuthError.protocolError("GrandSlam 返回无效的 SRP 迭代次数。")
+        }
+        let usernameData = Data(appleID.utf8)
+        let passwordData = Data(password.utf8)
+        let protocolData = Data(protocolName.utf8)
+        var m1 = [UInt8](repeating: 0, count: 32)
+        let result = usernameData.withUnsafeBytes { username in
+            passwordData.withUnsafeBytes { passwordBytes in
+                protocolData.withUnsafeBytes { protocolBytes in
+                    salt.withUnsafeBytes { saltBytes in
+                        serverB.withUnsafeBytes { serverBytes in
+                            m1.withUnsafeMutableBufferPointer { proof in
+                                ls_srp_process_challenge(context,
+                                                        username.bindMemory(to: UInt8.self).baseAddress,
+                                                        username.count,
+                                                        passwordBytes.bindMemory(to: UInt8.self).baseAddress,
+                                                        passwordBytes.count,
+                                                        protocolBytes.bindMemory(to: UInt8.self).baseAddress,
+                                                        protocolBytes.count,
+                                                        saltBytes.bindMemory(to: UInt8.self).baseAddress,
+                                                        saltBytes.count,
+                                                        Int32(iterations),
+                                                        serverBytes.bindMemory(to: UInt8.self).baseAddress,
+                                                        serverBytes.count,
+                                                        proof.baseAddress,
+                                                        proof.count)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        guard result == 1 else {
+            throw AppleAuthError.protocolError("GrandSlam SRP 挑战参数无效或 proof 计算失败。")
+        }
+        return Data(m1)
+    }
+
     // MARK: CPD builders
 
     private func clientInfo() -> [String: Any] {
         ["AppleIDClientIdentifier": clientID, "ClientVersion": "1.0"]
     }
 
-    private func initialCPD(appleID: String) -> [String: Any] {
-        ["AppleID": appleID, "ClientInfo": clientInfo()]
+    private func initialCPD(anisette: AnisetteHeaders) -> [String: Any] {
+        var cpd: [String: Any] = [
+            "bootstrap": true,
+            "icscrec": true,
+            "pbe": false,
+            "prkgen": true,
+            "svct": "iCloud",
+            "AppleIDClientIdentifier": clientID,
+            "loc": Locale.current.identifier,
+            "X-Apple-Locale": Locale.current.identifier,
+            "X-Apple-I-TimeZone": TimeZone.current.abbreviation() ?? "GMT",
+            "X-Apple-I-MD": anisette.oneTimePassword,
+            "X-Apple-I-MD-M": anisette.machineID,
+            "X-Apple-I-MD-RINFO": Int(anisette.routingInfo) ?? 0,
+            "X-Mme-Device-Id": anisette.deviceUniqueIdentifier,
+            "X-Apple-I-SRL-NO": anisette.serialNumber.isEmpty ? "0" : anisette.serialNumber
+        ]
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        cpd["X-Apple-I-Client-Time"] = formatter.string(from: Date())
+        if !anisette.localUserID.isEmpty {
+            cpd["X-Apple-I-MD-LU"] = anisette.localUserID
+        }
+        return cpd
     }
 
     private func baseCPD(appleID: String, adsid: String, gsToken: String) -> [String: Any] {
@@ -228,9 +371,21 @@ actor GrandSlamClient {
 
     private func makeToken(appleID: String, response: [String: Any], status: [String: Any], adsid: String, gsToken: String) -> AppleIDSessionToken {
         let spd = response.dictionary("spd")
-        let dsid = (status["dsid"] as? String) ?? (spd["dsid"] as? String) ?? adsid
-        let authToken = (status["authToken"] as? String) ?? (spd["authToken"] as? String) ?? gsToken
-        let accountName = (status["appleId"] as? String) ?? (status["accountName"] as? String) ?? appleID
+        let tokenBlock = spd.dictionary("Token")
+        let serviceTokens = tokenBlock.dictionary("t")
+        let appleIDToken = serviceTokens.dictionary("com.apple.gs.appleid.auth")
+        let dsid = (status["dsid"] as? String)
+            ?? (spd["dsid"] as? String)
+            ?? (spd["DsPrsId"] as? String)
+            ?? adsid
+        let authToken = (status["authToken"] as? String)
+            ?? (spd["authToken"] as? String)
+            ?? (appleIDToken["token"] as? String)
+            ?? gsToken
+        let accountName = (status["appleId"] as? String)
+            ?? (status["accountName"] as? String)
+            ?? (spd["acname"] as? String)
+            ?? appleID
         return AppleIDSessionToken(appleID: appleID,
                                    dsid: dsid,
                                    authToken: authToken,
@@ -273,11 +428,18 @@ actor GrandSlamClient {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 30
-        request.setValue("text/xml", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/xml", forHTTPHeaderField: "Accept")
+        request.setValue("text/x-xml-plist", forHTTPHeaderField: "Content-Type")
+        request.setValue("*/*", forHTTPHeaderField: "Accept")
         request.setValue("1.0", forHTTPHeaderField: "X-Apple-I-Request-Context")
+        request.setValue("akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0", forHTTPHeaderField: "User-Agent")
         anisette.apply(to: &request)
-        request.httpBody = try PropertyListSerialization.data(fromPropertyList: body, format: .xml, options: 0)
+        let requestBody: [String: Any]
+        if path == "/grandslam/GsService2" {
+            requestBody = ["Header": ["Version": "1.0.1"], "Request": body]
+        } else {
+            requestBody = body
+        }
+        request.httpBody = try PropertyListSerialization.data(fromPropertyList: requestBody, format: .xml, options: 0)
 
         let data: Data
         let response: URLResponse
@@ -292,10 +454,33 @@ actor GrandSlamClient {
         guard (200..<500).contains(http.statusCode) else {
             throw AppleAuthError.network("HTTP \(http.statusCode)")
         }
-        guard let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
-            throw AppleAuthError.protocolError("GrandSlam 响应不是 plist（HTTP \(http.statusCode)）")
+        guard let decoded = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? "未提供"
+            let destination = http.url.map { "\($0.host ?? "未知主机")\($0.path)" } ?? path
+            let operation = body["o"] as? String ?? "请求"
+            let kind = Self.responseKind(data)
+            throw AppleAuthError.protocolError("GrandSlam \(operation) 响应不是 plist（HTTP \(http.statusCode)，Content-Type: \(contentType)，\(data.count) 字节，类型: \(kind)，目标: \(destination)）。未记录响应正文。")
         }
-        return plist
+        if path == "/grandslam/GsService2" {
+            guard let responseBody = decoded["Response"] as? [String: Any] else {
+                throw AppleAuthError.protocolError("GrandSlam plist 缺少 Response 字典封装。")
+            }
+            return responseBody
+        }
+        return decoded
+    }
+
+    private static func responseKind(_ data: Data) -> String {
+        guard !data.isEmpty else { return "空响应" }
+        if data.starts(with: Data("bplist00".utf8)) { return "二进制 plist" }
+        let prefix = String(decoding: data.prefix(256), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if prefix.hasPrefix("<?xml") || prefix.hasPrefix("<plist") { return "XML" }
+        if prefix.hasPrefix("<!doctype html") || prefix.hasPrefix("<html") { return "HTML" }
+        if prefix.hasPrefix("{") || prefix.hasPrefix("[") { return "JSON" }
+        if prefix.hasPrefix("<") { return "XML/HTML" }
+        return "未知格式"
     }
 
     private func assertNoError(_ response: [String: Any]) throws {

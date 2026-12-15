@@ -80,10 +80,10 @@ iOS 17+ 的设备服务（`remoted` 的 RSD 端口 49152 等）对「来自回�
 ### 3.2 GrandSlam 登录
 
 `GrandSlamClient`（actor）：
-- `POST https://gsa.apple.com/grandslam/GsService2`，XML plist `{o: init, cpd: {AppleID, ClientInfo}}` → 取 `spd.adsid / spd.GsIdmsToken`；
-- `o: complete`，`cpd` 加 `password` → 成功返回 token，或进入双重认证；
-- 2FA：`/auth/verify/trusteddevice`、`/auth/verify/trusteddevice/securitycode`、`/auth/verify/phone`、`/auth/verify/phone/securitycode`；
-- 成功后得到 `AppleIDSessionToken{dsid, authToken, adsid, gsIdmsToken}`，会话与密码存入本机钥匙串（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`），用于后台静默重登。
+- 请求应使用 `text/x-xml-plist`，XML plist 外层为 `{Header: {Version: 1.0.1}, Request: ...}`，响应载荷位于 `Response` 字典；
+- init 生成 2048-bit SRP 公钥 `A2k`，并从响应解析 `sp/s/B/c/i`；密码先经 SHA-256 与 `s2k` / `s2k_fo` 指定的 PBKDF2 派生，再计算 `M1`，不会作为请求字段发送；
+- complete 发送二进制 `M1`、`c`、`u` 和 CPD；客户端以常量时间比较校验 `M2`，再通过 SRP 会话密钥派生 AES-256-CBC 密钥解密 `spd` plist，读取 `DsPrsId` 和 `Token.GsIdmsToken`；SRP C 运算使用已链接的 OpenSSL BIGNUM；
+- 参考：[Grand Slam Authentication 协议图与字段](https://theapplewiki.com/wiki/Grand_Slam_Authentication)、[GSA SRP 示例实现](https://gist.github.com/JJTech0130/049716196f5f1751b8944d93e73d3452)。目前已用离线互操作向量分别验证 `s2k`、`s2k_fo`、M1/M2 与 SPD 解密；Apple 真实端点、CPD 接受情况及 2FA/token 仍需真机联调。
 
 ### 3.3 Developer Services
 
@@ -135,7 +135,7 @@ iOS 17+ 的设备服务（`remoted` 的 RSD 端口 49152 等）对「来自回�
 Apple 私有协议会随 iOS 版本变化，以下点位已集中在少量文件里，需在真机上用抓包/日志校准：
 
 1. **Anisette**：本机 AuthKit 在侧载包上不可用（已实测「无法与帮助程序通信」），已改为自动回退远程 anisette 服务（默认 `https://ani.sidestore.io`，协议已按 anisette-v3-server 源码对齐）；`AKAnisetteProvisioningController` 字段映射仅作保留路径。
-2. **GrandSlam**（`GrandSlamClient.swift`）：`cpd` 字段（`password` 位置）、2FA 触发判定码（`ec == -20230 / 1`、`Status.trustedDeviceCount`）、成功响应里 `dsid / authToken` 的键名。
+2. **GrandSlam**（`GrandSlamClient.swift` / `GrandSlamSRP.c`）：离线 SRP `A2k/M1/M2`、派生与 SPD 解密已有互操作向量；真机继续校准 `cpd`、Apple 响应字段、2FA 触发判定码和最终 token。密码不得作为明文放入 `complete` 请求。
 3. **Developer Services**（`DeveloperServicesClient.swift`）：会话头（`X-Apple-ID-Session-Id`、`X-Apple-GS-Token`）、`resultCode` 错误码表、通配 App ID 字段名、`downloadTeamProvisioningProfile` 的返回键。
 4. ~~**zsign 编译**（`scripts/build-zsign.sh`）~~：已在 CI 跑通 —— 需编译 `src/*.cpp`（排除 `zsign.cpp`）+ `src/common/*.cpp` + `src/third-party`（跳过 `iowin32.c`），OpenSSL 4.x 的平铺头文件通过 `openssl -> Headers` 软链暴露为 `<openssl/*.h>`，`SignFolder` 的 dylib 列表参数为 `std::vector<std::string>`。
 5. **RSD**（`RSDClient.swift`）：配对文件里 PSK / identity 的字段映射（当前 `host_public_key` 作 PSK、`device_public_key` 作 identity）、TLS-PSK 调用、RSDCheckin 帧格式（当前 4 字节小端长度 + 二进制 plist）。

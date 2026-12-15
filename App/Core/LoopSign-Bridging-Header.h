@@ -3,5 +3,6 @@
 
 #import "AnisetteBridge.h"
 #import "ZSignGlue.h"
+#import "AppleID/GrandSlamSRP.h"
 
 #endif /* LoopSign_Bridging_Header_h */
