@@ -33,6 +33,8 @@ targets:
         embed: true
       - framework: Vendor/ZSign.xcframework
         embed: false
+      - framework: Vendor/OpenSSL.xcframework
+        embed: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.loopsign.app

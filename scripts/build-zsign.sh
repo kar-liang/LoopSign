@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# 构建 ZSign.xcframework（iphoneos arm64）
-# 组成：zsign 源码（排除 CLI main）+ 预编译 OpenSSL 头文件 + Vendor/zsign_glue/ZSignGlue.cpp
-# 产物：Vendor/ZSign.xcframework（ios-arm64/libzsign.a + ios-arm64/Headers）
+# 构建 ZSign.xcframework（iphoneos arm64）并准备 OpenSSL.xcframework（供最终链接）
+# 组成：zsign 源码（排除 CLI main）+ Vendor/zsign_glue/ZSignGlue.cpp + OpenSSL 静态库/头文件
+# 产物：
+#   Vendor/ZSign.xcframework     ios-arm64/libzsign.a + Headers（含 ZSignGlue.h）
+#   Vendor/OpenSSL.xcframework   krzyzanowskim/OpenSSL 预编译包（ios/tvos/watchos/simulator 全切片）
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENDOR="$ROOT/Vendor"
 WORK="$VENDOR/.build-zsign"
 OUT="$VENDOR/ZSign.xcframework"
+OPENSSL_OUT="$VENDOR/OpenSSL.xcframework"
 ZSIGN_REPO="https://github.com/zhlynn/zsign.git"
 ZSIGN_REF="${ZSIGN_REF:-master}"
 
@@ -19,29 +22,47 @@ if [ ! -d zsign-src/.git ]; then
   git clone --depth 1 --branch "$ZSIGN_REF" "$ZSIGN_REPO" zsign-src
 fi
 
-echo "==> 准备 OpenSSL 头文件"
-if [ ! -d openssl-xcf ]; then
+echo "==> 准备 OpenSSL.xcframework"
+if [ ! -d "$OPENSSL_OUT" ]; then
   AUTH_ARGS=()
   if [ -n "${GH_TOKEN:-}" ]; then
     AUTH_ARGS=(-H "Authorization: Bearer ${GH_TOKEN}")
   fi
   ASSET_URL="$(curl -fsSL "${AUTH_ARGS[@]}" https://api.github.com/repos/krzyzanowskim/OpenSSL/releases/latest \
-    | python3 -c 'import json,sys; d=json.load(sys.stdin); assets=d.get("assets", []); print(next((a["browser_download_url"] for a in assets if "xcframework" in a["name"].lower() and a["name"].endswith(".zip")), next((a["browser_download_url"] for a in assets if a["name"].endswith(".zip")), "")))')"
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); assets=d.get("assets", []); print(next((a["browser_download_url"] for a in assets if "xcframework" in a["name"].lower() and a["name"].endswith(".zip")), ""))')"
   if [ -z "$ASSET_URL" ]; then
     echo "无法解析 OpenSSL.xcframework 下载地址" >&2
     exit 1
   fi
-  curl -fsSL -o openssl.zip "$ASSET_URL"
-  mkdir -p openssl-xcf
-  unzip -q -o openssl.zip -d openssl-xcf
+  rm -rf openssl-extract openssl.zip
+  mkdir -p openssl-extract
+  curl -fsSL --retry 3 --retry-delay 3 -o openssl.zip "$ASSET_URL"
+  unzip -q -o openssl.zip -d openssl-extract
+  FOUND="$(find openssl-extract -maxdepth 3 -type d -name 'OpenSSL.xcframework' | head -n 1 || true)"
+  if [ -z "$FOUND" ]; then
+    echo "解压后找不到 OpenSSL.xcframework" >&2
+    exit 1
+  fi
+  rm -rf "$OPENSSL_OUT"
+  cp -R "$FOUND" "$OPENSSL_OUT"
 fi
 
-OPENSSL_HEADERS="$(find openssl-xcf -type d -path '*OpenSSL.framework/Headers' | head -n 1 || true)"
+# 取包含 openssl/pem.h 的头文件目录（优先 ios-arm64 切片）
+OPENSSL_HEADERS=""
+for candidate in $(find "$OPENSSL_OUT" -type d -name Headers); do
+  case "$candidate" in
+    *ios-arm64/OpenSSL.framework/Headers)
+      if [ -f "$candidate/openssl/pem.h" ]; then OPENSSL_HEADERS="$candidate"; break; fi
+      ;;
+  esac
+done
 if [ -z "$OPENSSL_HEADERS" ]; then
-  OPENSSL_HEADERS="$(find openssl-xcf -type d -name Headers | head -n 1 || true)"
+  for candidate in $(find "$OPENSSL_OUT" -type d -name Headers); do
+    if [ -f "$candidate/openssl/pem.h" ]; then OPENSSL_HEADERS="$candidate"; break; fi
+  done
 fi
 if [ -z "$OPENSSL_HEADERS" ]; then
-  echo "找不到 OpenSSL 头文件目录" >&2
+  echo "找不到含 openssl/pem.h 的头文件目录" >&2
   exit 1
 fi
 echo "    OpenSSL headers: $OPENSSL_HEADERS"
@@ -92,3 +113,4 @@ echo "==> 生成 xcframework"
 rm -rf "$OUT"
 xcodebuild -create-xcframework -library "$WORK/libzsign.a" -headers "$WORK/headers" -output "$OUT"
 echo "完成：$OUT"
+echo "完成：$OPENSSL_OUT"
