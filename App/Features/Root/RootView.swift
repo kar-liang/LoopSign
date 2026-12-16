@@ -3,6 +3,7 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(LoopbackVPNManager.self) private var vpn
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selection: Tab = .home
 
     enum Tab: Hashable {
@@ -19,7 +20,7 @@ struct RootView: View {
                     .tag(Tab.home)
 
                 LoopView()
-                    .tabItem { Label("回环", systemImage: "dot.radiowaves.left.and.right") }
+                    .tabItem { Label("隧道", systemImage: "dot.radiowaves.left.and.right") }
                     .tag(Tab.loop)
 
                 SignView()
@@ -35,10 +36,19 @@ struct RootView: View {
         .task {
             await model.bootstrap()
         }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard newPhase == .active else { return }
+            Task { await model.handleForeground() }
+        }
+        .onChange(of: model.requestedTab) { _, newTab in
+            if let newTab {
+                selection = newTab
+                model.requestedTab = nil
+            }
+        }
         .onChange(of: vpn.status) { oldValue, newValue in
             guard newValue == .connected, oldValue != .connected else { return }
             Task {
-                await vpn.fetchStats()
                 if model.store.settings.renewOnLoopbackConnect {
                     await model.engine.runIfNeeded()
                     model.scheduler.scheduleNext()
