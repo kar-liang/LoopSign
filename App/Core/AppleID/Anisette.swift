@@ -11,23 +11,21 @@ struct AnisetteHeaders: Codable, Equatable, Sendable {
     var localUserID: String
     var deviceUniqueIdentifier: String
     var serialNumber: String
-    /// 远程 anisette 服务给出的设备描述（X-MMe-Client-Info），本机 AuthKit 没有该字段。
+    /// anisette 服务给出的设备描述（X-MMe-Client-Info），本机 AuthKit 没有该字段。
     var clientInfo: String?
+    /// 与 clientInfo 配套的 User-Agent（GSA 请求头必须与 ADI 类型一致）。
+    var userAgent: String?
     var capturedAt: Date
     var source: String
 
-    /// 把 anisette 字段写入 URLRequest 的 Apple 标准请求头。
-    /// 注意方向：X-Apple-I-MD 放 oneTimePassword，X-Apple-I-MD-M 放 machineID。
+    var clientInfoKind: String {
+        guard let clientInfo else { return "on-device" }
+        return AnisetteClientInfo(clientInfo: clientInfo, userAgent: userAgent ?? "").kind
+    }
+
+    /// 把 anisette 字段写入 URLRequest（开发者服务与 /auth/verify 接口使用）。
+    /// GrandSlam 的 init/complete 不走 HTTP 头，anisette 只进 CPD（见 GrandSlamClient）。
     func apply(to request: inout URLRequest) {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-
-        let offset = TimeZone.current.secondsFromGMT()
-        let sign = offset >= 0 ? "+" : "-"
-        let absolute = abs(offset)
-        let timeZoneString = String(format: "GMT%@%02d%02d", sign, absolute / 3600, (absolute % 3600) / 60)
-
         request.setValue(oneTimePassword, forHTTPHeaderField: "X-Apple-I-MD")
         request.setValue(machineID, forHTTPHeaderField: "X-Apple-I-MD-M")
         request.setValue(routingInfo, forHTTPHeaderField: "X-Apple-I-MD-RINFO")
@@ -35,37 +33,55 @@ struct AnisetteHeaders: Codable, Equatable, Sendable {
             request.setValue(localUserID, forHTTPHeaderField: "X-Apple-I-MD-LU")
         }
         request.setValue(deviceUniqueIdentifier, forHTTPHeaderField: "X-Mme-Device-Id")
-        request.setValue(serialNumber.isEmpty ? "0" : serialNumber, forHTTPHeaderField: "X-Apple-I-SRL-NO")
-        request.setValue(formatter.string(from: Date()), forHTTPHeaderField: "X-Apple-I-Client-Time")
-        request.setValue(timeZoneString, forHTTPHeaderField: "X-Apple-I-TimeZone")
-        request.setValue("en_US", forHTTPHeaderField: "X-Apple-Locale")
         if let clientInfo, !clientInfo.isEmpty {
             request.setValue(clientInfo, forHTTPHeaderField: "X-MMe-Client-Info")
         }
+        if let userAgent, !userAgent.isEmpty {
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
+    }
+
+    /// GrandSlam CPD 里的 anisette 字段（对齐 isideload get_client_provided_data 的头集合）。
+    var cpdFields: [String: String] {
+        [
+            "X-Mme-Device-Id": deviceUniqueIdentifier,
+            "X-Apple-I-MD": oneTimePassword,
+            "X-Apple-I-MD-M": machineID
+        ]
     }
 }
 
-/// anisette 仓库：优先本机 AuthKit 实时生成；失败时改用远程 anisette 服务（anisette-v3 的 v1 接口 `GET /`）；
-/// 两者都失败才退回 5 分钟内的缓存。
+/// anisette 仓库：远程 v3 本机配给为主（Windows ADI 服务器），本机 AuthKit 为兜底，
+/// 两者都失败才退回 5 分钟内的缓存。60 秒内复用同一份头（OTP 时效足够，避免频繁请求）。
 @MainActor
 @Observable
 final class AnisetteVault {
     private(set) var latest: AnisetteHeaders?
     private(set) var lastError: String?
     private(set) var lastFetchAt: Date?
+    private(set) var isProvisioned = false
 
     private let fileURL = SharedContainer.fileURL(LoopbackConstants.anisetteVaultFileName)
     private let serverDefaultsKey = "anisette.serverURL"
+    private var provider: AnisetteV3Provider?
 
     init() {
         load()
     }
 
-    /// 当前生效的远程 anisette 服务地址（设置留空时用默认公共服务）。
-    var configuredServerURL: String {
-        let raw = (SharedContainer.defaults.string(forKey: serverDefaultsKey) ?? "")
+    /// 当前生效的服务器列表：用户配置（优先）+ 官方回退，强制 https，最多 2 个参与单次登录。
+    var servers: [String] {
+        var list: [String] = []
+        let configured = (SharedContainer.defaults.string(forKey: serverDefaultsKey) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? LoopbackConstants.defaultAnisetteServer : raw
+        if !configured.isEmpty {
+            list.append(Self.normalizedServer(configured))
+        }
+        for fallback in [LoopbackConstants.defaultAnisetteServer, LoopbackConstants.fallbackAnisetteServer] {
+            let normalized = Self.normalizedServer(fallback)
+            if !list.contains(normalized) { list.append(normalized) }
+        }
+        return list
     }
 
     func load() {
@@ -75,27 +91,48 @@ final class AnisetteVault {
         }
     }
 
-    /// 取当前可用的 anisette 头：本机 AuthKit → 远程服务 → 5 分钟内缓存。
+    /// 取当前可用的 anisette 头：60 秒内缓存 → 远程 v3（自动配给）→ 本机 AuthKit → 5 分钟内缓存。
     func current() async -> AnisetteHeaders? {
-        if let fresh = await fetchOnDevice() {
-            record(fresh)
-            lastError = nil
-            return fresh
-        }
-        let deviceError = lastError
-
-        if let remote = await fetchRemote() {
-            record(remote)
-            lastError = nil
-            return remote
-        }
-        let remoteError = lastError
-
-        if let latest, Date().timeIntervalSince(latest.capturedAt) < 300 {
+        if let latest, Date().timeIntervalSince(latest.capturedAt) < 60 {
             return latest
         }
-        lastError = [deviceError, remoteError].compactMap { $0 }.joined(separator: "；")
+        let provider = v3Provider()
+        do {
+            let headers = try await provider.headers()
+            record(headers)
+            isProvisioned = await provider.isProvisioned
+            lastError = nil
+            return headers
+        } catch {
+            lastError = error.localizedDescription
+            AppLog.warn("anisette", "远程 v3 获取失败：\(error.localizedDescription)")
+        }
+
+        if let fresh = await fetchOnDevice() {
+            record(fresh)
+            return fresh
+        }
+
+        if let latest, Date().timeIntervalSince(latest.capturedAt) < 300 {
+            AppLog.warn("anisette", "使用 5 分钟内缓存的 anisette 头")
+            return latest
+        }
         return nil
+    }
+
+    /// GrandSlam 要求 anisette 重同步（Status.hsc == 434）时调用。
+    func resync(sim: String) async -> AnisetteHeaders? {
+        do {
+            let headers = try await v3Provider().headers(sim: sim)
+            record(headers)
+            lastError = nil
+            AppLog.info("anisette", "resync 成功")
+            return headers
+        } catch {
+            lastError = error.localizedDescription
+            AppLog.error("anisette", "resync 失败：\(error.localizedDescription)")
+            return nil
+        }
     }
 
     /// 外部（如扩展/调试）写入的 anisette 快照。
@@ -104,13 +141,20 @@ final class AnisetteVault {
         persist(headers)
     }
 
+    private func v3Provider() -> AnisetteV3Provider {
+        if let provider { return provider }
+        let created = AnisetteV3Provider(servers: servers)
+        provider = created
+        return created
+    }
+
     private func record(_ headers: AnisetteHeaders) {
         latest = headers
         lastFetchAt = Date()
         persist(headers)
     }
 
-    // MARK: - 本机 AuthKit
+    // MARK: - 本机 AuthKit（兜底：侧载包通常被 akd 拒绝，仅带完整权限的构建可用）
 
     private func fetchOnDevice() async -> AnisetteHeaders? {
         let box = ErrorBox()
@@ -129,6 +173,7 @@ final class AnisetteVault {
                                             deviceUniqueIdentifier: raw["deviceUniqueIdentifier"] ?? UUID().uuidString,
                                             serialNumber: raw["serialNumber"] ?? "0",
                                             clientInfo: nil,
+                                            userAgent: nil,
                                             capturedAt: Date(),
                                             source: "on-device")
                 continuation.resume(returning: value)
@@ -140,56 +185,26 @@ final class AnisetteVault {
         return headers
     }
 
-    // MARK: - 远程 anisette 服务（anisette-v3-server v1：GET / 返回 X-Apple-I-MD* JSON）
+    // MARK: - Helpers
 
-    private func fetchRemote() async -> AnisetteHeaders? {
-        let base = Self.normalized(configuredServerURL)
-        guard let url = URL(string: base) else {
-            lastError = "远程 anisette：服务地址无效（\(configuredServerURL)）"
-            return nil
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 15
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                lastError = "远程 anisette：HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)"
-                return nil
-            }
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let oneTimePassword = json["X-Apple-I-MD"] as? String, !oneTimePassword.isEmpty,
-                  let machineID = json["X-Apple-I-MD-M"] as? String, !machineID.isEmpty else {
-                lastError = "远程 anisette：响应缺少 X-Apple-I-MD / X-Apple-I-MD-M"
-                return nil
-            }
-            return AnisetteHeaders(machineID: machineID,
-                                   oneTimePassword: oneTimePassword,
-                                   routingInfo: (json["X-Apple-I-MD-RINFO"] as? String) ?? "0",
-                                   localUserID: (json["X-Apple-I-MD-LU"] as? String) ?? "",
-                                   deviceUniqueIdentifier: (json["X-Mme-Device-Id"] as? String) ?? UUID().uuidString,
-                                   serialNumber: (json["X-Apple-I-SRL-NO"] as? String) ?? "0",
-                                   clientInfo: json["X-MMe-Client-Info"] as? String,
-                                   capturedAt: Date(),
-                                   source: "remote")
-        } catch {
-            lastError = "远程 anisette：\(error.localizedDescription)"
-            return nil
-        }
-    }
-
-    private static func normalized(_ raw: String) -> String {
+    /// 规范化服务器地址：强制 https；旧 v1 默认域名 ani.sidestore.io 自动映射到其 Windows ADI 的 v3 域名。
+    nonisolated static func normalizedServer(_ raw: String) -> String {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !value.contains("://") { value = "https://" + value }
+        if value.lowercased().hasPrefix("http://") {
+            value = "https://" + value.dropFirst("http://".count)
+        } else if !value.lowercased().hasPrefix("https://") {
+            value = "https://" + value
+        }
         while value.hasSuffix("/") { value.removeLast() }
+        if let host = URL(string: value)?.host?.lowercased(), host == "ani.sidestore.io" {
+            value = "https://win.ani.sidestore.io"
+        }
         return value
     }
 
     private func persist(_ headers: AnisetteHeaders) {
         if let data = try? JSONEncoder().encode(headers) {
-            try? data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+            try? data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
     }
 }
