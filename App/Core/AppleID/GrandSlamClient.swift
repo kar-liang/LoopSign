@@ -13,7 +13,7 @@ enum AppleAuthError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidCredentials: return "Apple ID 或密码不正确。"
+        case .invalidCredentials: return "Apple ID 或密码不正确（或 anisette 被拒）。"
         case .anisetteUnavailable(let reason): return "无法获取 anisette 数据：\(reason)"
         case .twoFactorNotStarted: return "尚未开始双重认证流程。"
         case .server(let code, let message): return "Apple 返回错误（\(code)）：\(message)"
@@ -55,13 +55,20 @@ enum AuthenticationOutcome: Sendable {
     case needsTwoFactor(TwoFactorChallenge)
 }
 
+/// 双重认证完成结果：会话令牌 + 本次登录用的密码（供上层持久化，支撑后台静默重登）。
+struct TwoFactorCompletion: Sendable {
+    let token: AppleIDSessionToken
+    let password: String
+}
+
 // MARK: - GrandSlam client
 
 /// GrandSlam（gsa.apple.com）认证客户端：账号密码登录 + 双重认证（受信任设备推送 / 短信验证码）。
 ///
-/// 请求体为封装 XML plist：init 发送 `A2k/u/ps`，complete 发送 `M1/c/u`，两步均带 CPD；
-/// 每个请求都附带 anisette 头族（X-Apple-I-MD*）。
-/// 说明：Apple 的私有认证协议会随系统版本变化，所有路径与字段集中在本文件，便于按实测响应校准。
+/// 协议对齐 isideload：先拉 URL bag 取 gsService 地址；init/complete 的 anisette 只进 CPD，
+/// HTTP 头使用与 ADI 类型一致的 client-info / User-Agent；init 遇 hsc 434 做 anisette resync 后重试一次；
+/// 双重认证完成后用 spd 的 sk/c 补申请 Xcode 开发者服务令牌（apptokens），与直登路径一致。
+/// 密码只用于本地 SRP 派生，不进入网络请求；Pending 中的密码/sk/c 仅存 actor 内存，流程结束即清除。
 actor GrandSlamClient {
 
     private let baseURL = URL(string: "https://gsa.apple.com")!
@@ -70,8 +77,12 @@ actor GrandSlamClient {
 
     private struct Pending {
         let appleID: String
+        let password: String
         let adsid: String
         let gsIdmsToken: String
+        let sk: Data
+        let challenge: Data
+        let accountName: String
     }
     private var pending: Pending?
 
@@ -90,7 +101,9 @@ actor GrandSlamClient {
 
     /// GrandSlam 使用 SRP 双向证明；密码只用于本地派生，不会放入网络请求。
     func authenticate(appleID: String, password: String) async throws -> AuthenticationOutcome {
-        let headers = try await currentAnisette()
+        pending = nil
+        var headers = try await currentAnisette()
+        AppLog.info("auth", "开始登录（anisette 来源 \(headers.source)，客户端类型 \(headers.clientInfoKind)）")
         guard let srp = ls_srp_create() else {
             throw AppleAuthError.protocolError("当前构建未包含 OpenSSL SRP 支持，无法安全登录。")
         }
@@ -104,15 +117,26 @@ actor GrandSlamClient {
         guard didStart == 1, (1...a2kBytes.count).contains(a2kLength) else {
             throw AppleAuthError.protocolError("无法初始化 GrandSlam SRP 临时密钥。")
         }
+        // A2k 按 256 字节定宽发送（与 corecrypto/srp 库的线格式一致）。
+        let a2k = Data(repeating: 0, count: 256 - a2kLength) + Data(a2kBytes.prefix(a2kLength))
 
-        let initResponse = try await post(path: "/grandslam/GsService2",
-                                          body: ["A2k": Data(a2kBytes.prefix(a2kLength)),
-                                                 "o": "init",
-                                                 "u": appleID,
-                                                 "ps": ["s2k", "s2k_fo"],
-                                                 "cpd": initialCPD(anisette: headers)],
-                                          anisette: headers)
-        try assertNoError(initResponse)
+        let initBody: [String: Any] = ["A2k": a2k,
+                                       "o": "init",
+                                       "u": appleID,
+                                       "ps": ["s2k", "s2k_fo"],
+                                       "cpd": cpd(anisette: headers)]
+        var initResponse = try await gsPost(body: initBody, headers: headers)
+        if let sim = Self.resyncSIM(from: initResponse) {
+            AppLog.info("auth", "GrandSlam 要求 anisette resync（hsc 434）")
+            guard let fresh = await anisette.resync(sim: sim) else {
+                throw AppleAuthError.anisetteUnavailable("anisette resync 失败")
+            }
+            headers = fresh
+            var retryBody = initBody
+            retryBody["cpd"] = cpd(anisette: headers)
+            initResponse = try await gsPost(body: retryBody, headers: headers)
+        }
+        try assertNoError(initResponse, stage: "init")
 
         guard let salt = initResponse["s"] as? Data,
               let serverB = initResponse["B"] as? Data,
@@ -122,6 +146,7 @@ actor GrandSlamClient {
               !salt.isEmpty, !serverB.isEmpty, !challenge.isEmpty else {
             throw AppleAuthError.protocolError("GrandSlam init 响应缺少 SRP 挑战字段（s、B、c、sp、i）。")
         }
+        AppLog.info("auth", "init 成功（sp=\(protocolName)，迭代 \(iterations)）")
 
         let proof = try makeSRPProof(context: srp,
                                      appleID: appleID,
@@ -130,17 +155,16 @@ actor GrandSlamClient {
                                      salt: salt,
                                      iterations: iterations,
                                      serverB: serverB)
-        let completeResponse = try await post(path: "/grandslam/GsService2",
-                                              body: ["M1": proof,
-                                                     "c": challenge,
-                                                     "o": "complete",
-                                                     "u": appleID,
-                                                     "cpd": initialCPD(anisette: headers)],
-                                              anisette: headers)
-        let completionStatus = completeResponse.dictionary("Status")
-        let completionCode = completeResponse.int("ec", default: completionStatus.int("ec", default: 0))
+        let completeResponse = try await gsPost(body: ["M1": proof,
+                                                       "c": challenge,
+                                                       "o": "complete",
+                                                       "u": appleID,
+                                                       "cpd": cpd(anisette: headers)],
+                                                headers: headers)
+        let statusBlock = completeResponse.dictionary("Status")
+        let completionCode = completeResponse.int("ec", default: statusBlock.int("ec", default: 0))
         if completionCode != 0 && completionCode != -20230 && completionCode != 1 {
-            try assertNoError(completeResponse)
+            try assertNoError(completeResponse, stage: "complete")
         }
 
         guard let serverM2 = completeResponse["M2"] as? Data else {
@@ -150,6 +174,7 @@ actor GrandSlamClient {
             ls_srp_verify_m2(srp, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
         }
         guard verifiedM2 == 1 else {
+            AppLog.error("auth", "M2 校验失败，已拒绝建立会话")
             throw AppleAuthError.protocolError("GrandSlam 服务端证明 M2 校验失败，已拒绝建立会话。")
         }
 
@@ -176,42 +201,50 @@ actor GrandSlamClient {
         guard let spd = try? PropertyListSerialization.propertyList(from: spdData, format: nil) as? [String: Any] else {
             throw AppleAuthError.protocolError("SRP 已通过，但解密后的 spd 不是 plist 字典。")
         }
-        let statusBlock = completeResponse.dictionary("Status")
         let adsid = (spd["adsid"] as? String) ?? ""
         let gsToken = (spd["GsIdmsToken"] as? String) ?? ""
-
-        // AltSign 语义：Status.au == trustedDeviceSecondaryAuth 表示需要双重认证
-        if (statusBlock["au"] as? String) == "trustedDeviceSecondaryAuth" {
-            pending = Pending(appleID: appleID, adsid: adsid, gsIdmsToken: gsToken)
-            let phones = parsePhoneNumbers(statusBlock["trustedPhoneNumbers"])
-            let trustedCount = statusBlock.int("trustedDeviceCount", default: phones.isEmpty ? 1 : 0)
-            return .needsTwoFactor(TwoFactorChallenge(adsid: adsid,
-                                                      gsIdmsToken: gsToken,
-                                                      trustedDeviceCount: max(trustedCount, 1),
-                                                      trustedPhoneNumbers: phones))
-        }
-
+        let accountName = (spd["acname"] as? String) ?? appleID
         guard !adsid.isEmpty, !gsToken.isEmpty else {
             throw AppleAuthError.protocolError("解密后的 spd 缺少 adsid / GsIdmsToken。")
         }
         guard let sk = spd["sk"] as? Data, !sk.isEmpty,
-              let challenge = spd["c"] as? Data, !challenge.isEmpty else {
+              let spdChallenge = spd["c"] as? Data, !spdChallenge.isEmpty else {
             throw AppleAuthError.protocolError("解密后的 spd 缺少 sk / c，无法申请开发者服务令牌。")
         }
 
+        // AltSign 语义：Status.au == trustedDeviceSecondaryAuth 表示需要双重认证
+        if (statusBlock["au"] as? String) == "trustedDeviceSecondaryAuth" {
+            pending = Pending(appleID: appleID,
+                              password: password,
+                              adsid: adsid,
+                              gsIdmsToken: gsToken,
+                              sk: sk,
+                              challenge: spdChallenge,
+                              accountName: accountName)
+            let phones = parsePhoneNumbers(statusBlock["trustedPhoneNumbers"])
+            var trustedCount = statusBlock.int("trustedDeviceCount", default: 0)
+            if trustedCount == 0 && phones.isEmpty { trustedCount = 1 }
+            AppLog.info("auth", "需要双重认证（受信任设备 \(trustedCount)，手机号 \(phones.count)）")
+            return .needsTwoFactor(TwoFactorChallenge(adsid: adsid,
+                                                      gsIdmsToken: gsToken,
+                                                      trustedDeviceCount: trustedCount,
+                                                      trustedPhoneNumbers: phones))
+        }
+
         // 用 spd 里的 sk / c 向 GrandSlam 申请 Xcode 开发者服务令牌（com.apple.gs.xcode.auth）
+        let freshHeaders = try await currentAnisette()
         let appToken = try await fetchXcodeAppToken(sk: sk,
                                                     adsid: adsid,
                                                     gsIdmsToken: gsToken,
-                                                    challenge: challenge,
-                                                    anisette: headers)
-        pending = nil
+                                                    challenge: spdChallenge,
+                                                    headers: freshHeaders)
+        AppLog.info("auth", "登录成功，已取得开发者服务令牌")
         return .authenticated(AppleIDSessionToken(appleID: appleID,
                                                   dsid: adsid,
                                                   authToken: appToken,
                                                   adsid: adsid,
                                                   gsIdmsToken: gsToken,
-                                                  accountName: (spd["acname"] as? String) ?? appleID,
+                                                  accountName: accountName,
                                                   createdAt: Date()))
     }
 
@@ -228,7 +261,7 @@ actor GrandSlamClient {
                                     adsid: String,
                                     gsIdmsToken: String,
                                     challenge: Data,
-                                    anisette: AnisetteHeaders) async throws -> String {
+                                    headers: AnisetteHeaders) async throws -> String {
         let app = Self.xcodeAppIdentifier
         let checksum = Self.hmacSHA256(key: sk,
                                        data: Data("apptokens".utf8) + Data(adsid.utf8) + Data(app.utf8))
@@ -238,14 +271,15 @@ actor GrandSlamClient {
             "c": challenge,
             "t": gsIdmsToken,
             "checksum": checksum,
-            "cpd": initialCPD(anisette: anisette),
+            "cpd": cpd(anisette: headers),
             "o": "apptokens"
         ]
-        let response = try await post(path: "/grandslam/GsService2", body: request, anisette: anisette)
+        let response = try await gsPost(body: request, headers: headers)
         let status = response.dictionary("Status")
         let ec = response.int("ec", default: status.int("ec", default: 0))
         guard ec == 0 else {
             let em = (response["em"] as? String) ?? (status["em"] as? String) ?? ""
+            AppLog.error("auth", "apptokens 失败 ec=\(ec) em=\(em)")
             throw AppleAuthError.server(code: ec, message: em.isEmpty ? "申请开发者服务令牌失败" : em)
         }
         guard let encrypted = response["et"] as? Data, !encrypted.isEmpty else {
@@ -283,56 +317,88 @@ actor GrandSlamClient {
         return Data(output.prefix(outputLength))
     }
 
+    // MARK: - 双重认证
+
     /// 请求向受信任设备推送验证码。
     func requestTrustedDevicePush() async throws {
         let state = try requirePending()
         let headers = try await currentAnisette()
-        let response = try await post(path: "/auth/verify/trusteddevice",
-                                      body: ["o": "init", "cpd": baseCPD(appleID: state.appleID, adsid: state.adsid, gsToken: state.gsIdmsToken)],
-                                      anisette: headers)
-        try assertNoError(response)
+        let response = try await authPost(path: "/auth/verify/trusteddevice",
+                                          body: ["o": "init", "cpd": baseCPD(state: state)],
+                                          headers: headers)
+        try assertNoError(response, stage: "trusteddevice-init")
     }
 
     /// 提交受信任设备上显示的六位验证码。
-    func submitTrustedDeviceCode(_ code: String) async throws -> AppleIDSessionToken {
+    func submitTrustedDeviceCode(_ code: String) async throws -> TwoFactorCompletion {
         let state = try requirePending()
         let headers = try await currentAnisette()
-        var cpd = baseCPD(appleID: state.appleID, adsid: state.adsid, gsToken: state.gsIdmsToken)
+        var cpd = baseCPD(state: state)
         cpd["securityCode"] = ["code": code]
-        let response = try await post(path: "/auth/verify/trusteddevice/securitycode",
-                                      body: ["o": "complete", "cpd": cpd],
-                                      anisette: headers)
-        return try finishTwoFactor(response, state: state)
+        let response = try await authPost(path: "/auth/verify/trusteddevice/securitycode",
+                                          body: ["o": "complete", "cpd": cpd],
+                                          headers: headers)
+        return try await finishTwoFactor(response, state: state)
     }
 
     /// 请求向指定受信任手机号发送短信验证码。
     func requestSMS(to phoneID: Int) async throws {
         let state = try requirePending()
         let headers = try await currentAnisette()
-        var cpd = baseCPD(appleID: state.appleID, adsid: state.adsid, gsToken: state.gsIdmsToken)
+        var cpd = baseCPD(state: state)
         cpd["phoneNumber"] = ["id": phoneID]
-        let response = try await post(path: "/auth/verify/phone",
-                                      body: ["o": "init", "cpd": cpd],
-                                      anisette: headers)
-        try assertNoError(response)
+        let response = try await authPost(path: "/auth/verify/phone",
+                                          body: ["o": "init", "cpd": cpd],
+                                          headers: headers)
+        try assertNoError(response, stage: "phone-init")
     }
 
     /// 提交短信验证码。
-    func submitSMSCode(_ code: String, phoneID: Int) async throws -> AppleIDSessionToken {
+    func submitSMSCode(_ code: String, phoneID: Int) async throws -> TwoFactorCompletion {
         let state = try requirePending()
         let headers = try await currentAnisette()
-        var cpd = baseCPD(appleID: state.appleID, adsid: state.adsid, gsToken: state.gsIdmsToken)
+        var cpd = baseCPD(state: state)
         cpd["phoneNumber"] = ["id": phoneID]
         cpd["securityCode"] = ["code": code]
-        let response = try await post(path: "/auth/verify/phone/securitycode",
-                                      body: ["o": "complete", "cpd": cpd],
-                                      anisette: headers)
-        return try finishTwoFactor(response, state: state)
+        let response = try await authPost(path: "/auth/verify/phone/securitycode",
+                                          body: ["o": "complete", "cpd": cpd],
+                                          headers: headers)
+        return try await finishTwoFactor(response, state: state)
     }
 
     func reset() {
         pending = nil
     }
+
+    /// 2FA 校验通过后，用 Pending 里保留的 sk/c 补申请 Xcode 令牌（与直登路径一致），
+    /// 并把密码交回上层持久化——否则后台静默重登与开发者服务都会失败。
+    private func finishTwoFactor(_ response: [String: Any], state: Pending) async throws -> TwoFactorCompletion {
+        let status = response.dictionary("Status")
+        let ec = response.int("ec", default: status.int("ec", default: 0))
+        let em = (response["em"] as? String) ?? (status["em"] as? String) ?? ""
+        if ec != 0 {
+            AppLog.error("auth", "双重认证失败 ec=\(ec) em=\(em)")
+            throw AppleAuthError.server(code: ec, message: em.isEmpty ? "验证码校验失败" : em)
+        }
+        let headers = try await currentAnisette()
+        let appToken = try await fetchXcodeAppToken(sk: state.sk,
+                                                    adsid: state.adsid,
+                                                    gsIdmsToken: state.gsIdmsToken,
+                                                    challenge: state.challenge,
+                                                    headers: headers)
+        pending = nil
+        AppLog.info("auth", "双重认证完成，已取得开发者服务令牌")
+        let token = AppleIDSessionToken(appleID: state.appleID,
+                                        dsid: state.adsid,
+                                        authToken: appToken,
+                                        adsid: state.adsid,
+                                        gsIdmsToken: state.gsIdmsToken,
+                                        accountName: state.accountName,
+                                        createdAt: Date())
+        return TwoFactorCompletion(token: token, password: state.password)
+    }
+
+    // MARK: - SRP
 
     private func makeSRPProof(context: UnsafeMutableRawPointer,
                               appleID: String,
@@ -380,135 +446,69 @@ actor GrandSlamClient {
         return Data(m1)
     }
 
-    // MARK: CPD builders
+    // MARK: - CPD
 
-    private func clientInfo() -> [String: Any] {
-        ["AppleIDClientIdentifier": clientID, "ClientVersion": "1.0"]
-    }
-
-    private func initialCPD(anisette: AnisetteHeaders) -> [String: Any] {
+    /// GrandSlam CPD（对齐 isideload get_client_provided_data：字符串布尔 + anisette 头集合）。
+    private func cpd(anisette: AnisetteHeaders) -> [String: Any] {
         var cpd: [String: Any] = [
-            "bootstrap": true,
-            "icscrec": true,
-            "pbe": false,
-            "prkgen": true,
-            "svct": "iCloud",
-            "AppleIDClientIdentifier": clientID,
-            "loc": Locale.current.identifier,
-            "X-Apple-Locale": Locale.current.identifier,
-            "X-Apple-I-TimeZone": TimeZone.current.abbreviation() ?? "GMT",
-            "X-Apple-I-MD": anisette.oneTimePassword,
-            "X-Apple-I-MD-M": anisette.machineID,
-            "X-Apple-I-MD-RINFO": Int(anisette.routingInfo) ?? 0,
-            "X-Mme-Device-Id": anisette.deviceUniqueIdentifier,
-            "X-Apple-I-SRL-NO": anisette.serialNumber.isEmpty ? "0" : anisette.serialNumber
+            "bootstrap": "true",
+            "icscrec": "true",
+            "loc": "en_US",
+            "pbe": "false",
+            "prkgen": "true",
+            "svct": "iCloud"
         ]
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        cpd["X-Apple-I-Client-Time"] = formatter.string(from: Date())
-        if !anisette.localUserID.isEmpty {
-            cpd["X-Apple-I-MD-LU"] = anisette.localUserID
+        for (key, value) in anisette.cpdFields {
+            cpd[key] = value
         }
         return cpd
     }
 
-    private func baseCPD(appleID: String, adsid: String, gsToken: String) -> [String: Any] {
+    private func baseCPD(state: Pending) -> [String: Any] {
         var cpd: [String: Any] = [
-            "AppleID": appleID,
-            "adsid": adsid,
-            "ClientInfo": clientInfo()
+            "AppleID": state.appleID,
+            "adsid": state.adsid,
+            "ClientInfo": ["AppleIDClientIdentifier": clientID, "ClientVersion": "1.0"]
         ]
-        if !gsToken.isEmpty { cpd["GsIdmsToken"] = gsToken }
+        if !state.gsIdmsToken.isEmpty { cpd["GsIdmsToken"] = state.gsIdmsToken }
         return cpd
     }
 
-    // MARK: Response interpretation
+    // MARK: - Networking
 
-    private func interpret(_ response: [String: Any], appleID: String, adsid: String, gsToken: String) throws -> AuthenticationOutcome {
-        let status = response.dictionary("Status")
-        let ec = response.int("ec", default: status.int("ec", default: 0))
-        let em = (response["em"] as? String) ?? (status["em"] as? String) ?? ""
-
-        let phones = parsePhoneNumbers(status["trustedPhoneNumbers"])
-        let trustedCount = status.int("trustedDeviceCount", default: 0)
-        let needsTwoFactor = ec == 0 && (trustedCount > 0 || !phones.isEmpty)
-            || ec == -20230 || ec == 1
-
-        if needsTwoFactor {
-            pending = Pending(appleID: appleID, adsid: adsid, gsIdmsToken: gsToken)
-            return .needsTwoFactor(TwoFactorChallenge(adsid: adsid,
-                                                      gsIdmsToken: gsToken,
-                                                      trustedDeviceCount: trustedCount,
-                                                      trustedPhoneNumbers: phones))
-        }
-
-        if ec != 0 {
-            if ec == -20101 || ec == -22411 || ec == -22410 {
-                throw AppleAuthError.invalidCredentials
-            }
-            throw AppleAuthError.server(code: ec, message: em)
-        }
-
-        let token = makeToken(appleID: appleID, response: response, status: status, adsid: adsid, gsToken: gsToken)
-        pending = nil
-        return .authenticated(token)
+    private func clientInfo(from headers: AnisetteHeaders) -> AnisetteClientInfo {
+        AnisetteClientInfo(
+            clientInfo: headers.clientInfo ?? "<iPhone17,2> <iOS;27.0;23A000> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
+            userAgent: headers.userAgent ?? "akd/1.0 CFNetwork/808.1.4")
     }
 
-    private func finishTwoFactor(_ response: [String: Any], state: Pending) throws -> AppleIDSessionToken {
-        let status = response.dictionary("Status")
-        let ec = response.int("ec", default: status.int("ec", default: 0))
-        let em = (response["em"] as? String) ?? (status["em"] as? String) ?? ""
-        if ec != 0 {
-            throw AppleAuthError.server(code: ec, message: em.isEmpty ? "验证码校验失败" : em)
-        }
-        let token = makeToken(appleID: state.appleID, response: response, status: status, adsid: state.adsid, gsToken: state.gsIdmsToken)
-        pending = nil
-        return token
+    /// GsService2 请求：anisette 只进 CPD，HTTP 头只带与 ADI 类型一致的基础头。
+    private func gsPost(body: [String: Any], headers: AnisetteHeaders) async throws -> [String: Any] {
+        let info = clientInfo(from: headers)
+        let url = await GrandSlamTransport.gsServiceURL(clientInfo: info)
+        return try await GrandSlamTransport.plistPost(url: url, body: body, wrap: true, clientInfo: info)
     }
 
-    private func makeToken(appleID: String, response: [String: Any], status: [String: Any], adsid: String, gsToken: String) -> AppleIDSessionToken {
-        let spd = response.dictionary("spd")
-        let tokenBlock = spd.dictionary("Token")
-        let serviceTokens = tokenBlock.dictionary("t")
-        let appleIDToken = serviceTokens.dictionary("com.apple.gs.appleid.auth")
-        let dsid = (status["dsid"] as? String)
-            ?? (spd["dsid"] as? String)
-            ?? (spd["DsPrsId"] as? String)
-            ?? adsid
-        let authToken = (status["authToken"] as? String)
-            ?? (spd["authToken"] as? String)
-            ?? (appleIDToken["token"] as? String)
-            ?? gsToken
-        let accountName = (status["appleId"] as? String)
-            ?? (status["accountName"] as? String)
-            ?? (spd["acname"] as? String)
-            ?? appleID
-        return AppleIDSessionToken(appleID: appleID,
-                                   dsid: dsid,
-                                   authToken: authToken,
-                                   adsid: adsid,
-                                   gsIdmsToken: gsToken,
-                                   accountName: accountName,
-                                   createdAt: Date())
+    /// /auth/verify 旧接口：不封装 Header/Request，anisette 以 HTTP 头发送。
+    private func authPost(path: String, body: [String: Any], headers: AnisetteHeaders) async throws -> [String: Any] {
+        let info = clientInfo(from: headers)
+        var extra: [String: String] = [
+            "X-Apple-I-MD": headers.oneTimePassword,
+            "X-Apple-I-MD-M": headers.machineID,
+            "X-Apple-I-MD-RINFO": headers.routingInfo,
+            "X-Mme-Device-Id": headers.deviceUniqueIdentifier
+        ]
+        if !headers.localUserID.isEmpty { extra["X-Apple-I-MD-LU"] = headers.localUserID }
+        return try await GrandSlamTransport.plistPost(url: baseURL.absoluteString + path,
+                                                      body: body,
+                                                      wrap: false,
+                                                      clientInfo: info,
+                                                      extraHeaders: extra)
     }
-
-    private func parsePhoneNumbers(_ raw: Any?) -> [TrustedPhoneNumber] {
-        guard let array = raw as? [[String: Any]] else { return [] }
-        return array.compactMap { entry in
-            guard let id = entry.intValue("id") else { return nil }
-            let number = (entry["numberWithDialCode"] as? String)
-                ?? (entry["number"] as? String)
-                ?? ""
-            return TrustedPhoneNumber(id: id, number: number, pushMode: entry["pushMode"] as? String)
-        }
-    }
-
-    // MARK: Networking
 
     private func currentAnisette() async throws -> AnisetteHeaders {
         guard let headers = await anisette.current() else {
-            let reason = (await anisette.lastError) ?? "本机 AuthKit 不可用"
+            let reason = (await anisette.lastError) ?? "anisette 不可用"
             throw AppleAuthError.anisetteUnavailable(reason)
         }
         return headers
@@ -519,75 +519,38 @@ actor GrandSlamClient {
         return pending
     }
 
-    private func post(path: String, body: [String: Any], anisette: AnisetteHeaders) async throws -> [String: Any] {
-        guard let url = URL(string: path, relativeTo: baseURL) else {
-            throw AppleAuthError.network("无效地址 \(path)")
+    /// GrandSlam 要求 anisette resync 时返回 sim（Status.hsc == 434，sim 在 Status.X-Apple-I-MD-DATA）。
+    private static func resyncSIM(from response: [String: Any]) -> String? {
+        let status = response.dictionary("Status")
+        guard status.intValue("hsc") == 434 else { return nil }
+        if let data = status["X-Apple-I-MD-DATA"] as? Data {
+            return data.base64EncodedString()
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 30
-        request.setValue("text/x-xml-plist", forHTTPHeaderField: "Content-Type")
-        request.setValue("*/*", forHTTPHeaderField: "Accept")
-        request.setValue("1.0", forHTTPHeaderField: "X-Apple-I-Request-Context")
-        request.setValue("akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0", forHTTPHeaderField: "User-Agent")
-        anisette.apply(to: &request)
-        let requestBody: [String: Any]
-        if path == "/grandslam/GsService2" {
-            requestBody = ["Header": ["Version": "1.0.1"], "Request": body]
-        } else {
-            requestBody = body
+        if let string = status["X-Apple-I-MD-DATA"] as? String, !string.isEmpty {
+            return string
         }
-        request.httpBody = try PropertyListSerialization.data(fromPropertyList: requestBody, format: .xml, options: 0)
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await URLSession.shared.data(for: request)
-        } catch {
-            throw AppleAuthError.network(error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw AppleAuthError.network("无 HTTP 响应")
-        }
-        guard (200..<500).contains(http.statusCode) else {
-            throw AppleAuthError.network("HTTP \(http.statusCode)")
-        }
-        guard let decoded = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
-            let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? "未提供"
-            let destination = http.url.map { "\($0.host ?? "未知主机")\($0.path)" } ?? path
-            let operation = body["o"] as? String ?? "请求"
-            let kind = Self.responseKind(data)
-            throw AppleAuthError.protocolError("GrandSlam \(operation) 响应不是 plist（HTTP \(http.statusCode)，Content-Type: \(contentType)，\(data.count) 字节，类型: \(kind)，目标: \(destination)）。未记录响应正文。")
-        }
-        if path == "/grandslam/GsService2" {
-            guard let responseBody = decoded["Response"] as? [String: Any] else {
-                throw AppleAuthError.protocolError("GrandSlam plist 缺少 Response 字典封装。")
-            }
-            return responseBody
-        }
-        return decoded
+        return nil
     }
 
-    private static func responseKind(_ data: Data) -> String {
-        guard !data.isEmpty else { return "空响应" }
-        if data.starts(with: Data("bplist00".utf8)) { return "二进制 plist" }
-        let prefix = String(decoding: data.prefix(256), as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        if prefix.hasPrefix("<?xml") || prefix.hasPrefix("<plist") { return "XML" }
-        if prefix.hasPrefix("<!doctype html") || prefix.hasPrefix("<html") { return "HTML" }
-        if prefix.hasPrefix("{") || prefix.hasPrefix("[") { return "JSON" }
-        if prefix.hasPrefix("<") { return "XML/HTML" }
-        return "未知格式"
-    }
-
-    private func assertNoError(_ response: [String: Any]) throws {
+    private func assertNoError(_ response: [String: Any], stage: String) throws {
         let status = response.dictionary("Status")
         let ec = response.int("ec", default: status.int("ec", default: 0))
         guard ec == 0 else {
             let em = (response["em"] as? String) ?? (status["em"] as? String) ?? ""
-            if ec == -20101 || ec == -22411 || ec == -22410 { throw AppleAuthError.invalidCredentials }
+            AppLog.error("auth", "\(stage) 失败 ec=\(ec) em=\(em)")
+            if [-22406, -20101, -22410, -22411].contains(ec) { throw AppleAuthError.invalidCredentials }
             throw AppleAuthError.server(code: ec, message: em)
+        }
+    }
+
+    private func parsePhoneNumbers(_ raw: Any?) -> [TrustedPhoneNumber] {
+        guard let array = raw as? [[String: Any]] else { return [] }
+        return array.compactMap { entry in
+            guard let id = entry.intValue("id") else { return nil }
+            let number = (entry["numberWithDialCode"] as? String)
+                ?? (entry["number"] as? String)
+                ?? ""
+            return TrustedPhoneNumber(id: id, number: number, pushMode: entry["pushMode"] as? String)
         }
     }
 }

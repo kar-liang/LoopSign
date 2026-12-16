@@ -1,0 +1,141 @@
+import Foundation
+
+/// anisette 服务器给出的客户端描述（与 ADI 类型一致，GSA 请求头必须与它匹配）。
+struct AnisetteClientInfo: Codable, Equatable, Sendable {
+    var clientInfo: String
+    var userAgent: String
+
+    /// 客户端类型粗分：windows / android / macos / other。macos 类型的远程 anisette 已被 Apple 拒绝。
+    var kind: String {
+        let lower = clientInfo.lowercased()
+        if lower.contains("windows") { return "windows" }
+        if lower.contains("android") { return "android" }
+        if lower.contains("macos") || lower.contains("mac os") { return "macos" }
+        return "other"
+    }
+
+    var isUsableForRemoteLogin: Bool { kind != "macos" }
+}
+
+/// GrandSlam 传输层：URL bag 拉取与 plist 请求封装（对齐 isideload 的 GrandSlam 客户端）。
+///
+/// - URL bag：`GET /grandslam/GsService2/lookup`，拿到 gsService / midStartProvisioning 等地址；
+///   拉 bag 时按 isideload 的做法谎报 macOS client-info（否则拿到错误的 bag）。
+/// - plist 请求：基础头（X-Mme-Client-Info / User-Agent / X-Xcode-Version / X-Apple-App-Info）
+///   必须与 anisette 的 ADI 类型一致；响应统一解开 `Response` 字典。
+enum GrandSlamTransport {
+    static let xcodeVersion = "27.0 (27A5218g)"
+    static let appInfo = "com.apple.gs.xcode.auth"
+    static let fallbackGsServiceURL = "https://gsa.apple.com/grandslam/GsService2"
+    private static let urlBagURL = "https://gsa.apple.com/grandslam/GsService2/lookup"
+    private static let urlBagClientInfo = "<Mac15,7> <macOS;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+
+    private static let bagCache = URLBagCache()
+
+    /// 拉取（或复用缓存的）URL bag。失败时返回空表，调用方回退到写死地址。
+    static func urlBag(clientInfo: AnisetteClientInfo) async -> [String: String] {
+        if let cached = await bagCache.value() { return cached }
+        do {
+            let urls = try await fetchURLBag(clientInfo: clientInfo)
+            await bagCache.store(urls)
+            return urls
+        } catch {
+            AppLog.warn("gsa", "URL bag 拉取失败，使用回退地址：\(error.localizedDescription)")
+            return [:]
+        }
+    }
+
+    static func gsServiceURL(clientInfo: AnisetteClientInfo) async -> String {
+        let bag = await urlBag(clientInfo: clientInfo)
+        return bag["gsService"] ?? fallbackGsServiceURL
+    }
+
+    private static func fetchURLBag(clientInfo: AnisetteClientInfo) async throws -> [String: String] {
+        guard let url = URL(string: urlBagURL) else { throw AppleAuthError.network("无效的 URL bag 地址") }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 30
+        applyBaseHeaders(to: &request, clientInfo: clientInfo)
+        request.setValue(urlBagClientInfo, forHTTPHeaderField: "X-Mme-Client-Info")
+
+        let (data, response) = try await send(request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw AppleAuthError.network("URL bag HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
+        }
+        guard let decoded = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let urls = decoded["urls"] as? [String: Any] else {
+            throw AppleAuthError.protocolError("URL bag 响应缺少 urls 字典")
+        }
+        var result: [String: String] = [:]
+        for (key, value) in urls {
+            if let string = value as? String { result[key] = string }
+        }
+        return result
+    }
+
+    /// 发送 GrandSlam plist 请求并返回解开 `Response` 后的字典（无 Response 时返回整表）。
+    /// - wrap: true 时请求体按 `{Header: {Version: 1.0.1}, Request: body}` 封装（GsService2 与配给接口）；
+    ///   false 时直接发送 body（/auth/verify 等旧接口）。
+    static func plistPost(url: String,
+                          body: [String: Any],
+                          wrap: Bool,
+                          clientInfo: AnisetteClientInfo,
+                          extraHeaders: [String: String] = [:]) async throws -> [String: Any] {
+        guard let endpoint = URL(string: url) else {
+            throw AppleAuthError.network("无效地址 \(url)")
+        }
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        applyBaseHeaders(to: &request, clientInfo: clientInfo)
+        for (key, value) in extraHeaders where !value.isEmpty {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        let requestBody: [String: Any] = wrap ? ["Header": ["Version": "1.0.1"], "Request": body] : body
+        request.httpBody = try PropertyListSerialization.data(fromPropertyList: requestBody, format: .xml, options: 0)
+
+        let (data, response) = try await send(request)
+        guard let http = response as? HTTPURLResponse else {
+            throw AppleAuthError.network("无 HTTP 响应")
+        }
+        guard (200..<500).contains(http.statusCode) else {
+            throw AppleAuthError.network("HTTP \(http.statusCode)")
+        }
+        if http.statusCode == 429 || http.statusCode == 503 {
+            throw AppleAuthError.network("HTTP \(http.statusCode)（Apple 服务繁忙）")
+        }
+        guard let decoded = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? "未提供"
+            throw AppleAuthError.protocolError("GrandSlam 响应不是 plist（HTTP \(http.statusCode)，Content-Type: \(contentType)，\(data.count) 字节）。未记录响应正文。")
+        }
+        if let responseBody = decoded["Response"] as? [String: Any] {
+            return responseBody
+        }
+        return decoded
+    }
+
+    static func applyBaseHeaders(to request: inout URLRequest, clientInfo: AnisetteClientInfo) {
+        request.setValue("text/x-xml-plist", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/x-xml-plist", forHTTPHeaderField: "Accept")
+        request.setValue(clientInfo.clientInfo, forHTTPHeaderField: "X-Mme-Client-Info")
+        request.setValue(clientInfo.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(xcodeVersion, forHTTPHeaderField: "X-Xcode-Version")
+        request.setValue(appInfo, forHTTPHeaderField: "X-Apple-App-Info")
+        request.setValue("close", forHTTPHeaderField: "Connection")
+    }
+
+    private static func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        do {
+            return try await URLSession.shared.data(for: request)
+        } catch {
+            throw AppleAuthError.network(error.localizedDescription)
+        }
+    }
+}
+
+private actor URLBagCache {
+    private var cached: [String: String]?
+
+    func value() -> [String: String]? { cached }
+
+    func store(_ urls: [String: String]) { cached = urls }
+}

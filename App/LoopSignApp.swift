@@ -14,6 +14,9 @@ struct LoopSignApp: App {
                 .environment(model.account)
                 .environment(model.engine)
                 .environment(model.anisette)
+                .onOpenURL { url in
+                    model.handleOpenURL(url)
+                }
         }
     }
 }

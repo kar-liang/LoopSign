@@ -10,6 +10,9 @@ concurrency:
   group: cloud-build-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build-ipa:
     runs-on: macos-26
@@ -27,27 +30,58 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      # zsign/OpenSSL 构建失败必须让 CI 变红：桩库会让 SRP 向量测试失去意义，也会掩盖签名引擎缺失。
       - name: Build zsign xcframework
-        id: zsign
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: bash scripts/build-zsign.sh
 
-      - name: Fallback to zsign stub
-        if: steps.zsign.outcome != 'success'
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Unit tests (SRP vectors, login guard, anisette state)
         run: |
-          echo "::warning::zsign 源码构建失败，本次使用桩库（签名功能不可用）"
-          bash scripts/make-zsign-stub.sh
+          UDID="$(xcrun simctl list devices available | grep -E 'iPhone' | head -n 1 | sed -E 's/.*\(([0-9A-Fa-f-]{36})\).*/\1/')"
+          if [ -z "$UDID" ]; then
+            echo "找不到可用的 iPhone 模拟器" >&2
+            xcrun simctl list devices available >&2
+            exit 1
+          fi
+          echo "使用模拟器 $UDID"
+          xcodebuild test \
+            -project LoopSign.xcodeproj \
+            -scheme LoopSign \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath build/TestDerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
 
       - name: Build unsigned IPA
         run: bash scripts/build-unsigned-ipa.sh
+
+      - name: Verify IPA contents
+        run: |
+          set -euo pipefail
+          IPA="build/LoopSign-unsigned.ipa"
+          unzip -l "$IPA" > /tmp/ipa-contents.txt
+          grep -q "Payload/LoopSign.app/Frameworks/OpenSSL.framework/OpenSSL" /tmp/ipa-contents.txt
+          rm -rf build/verify && mkdir -p build/verify
+          unzip -q "$IPA" -d build/verify
+          APP="build/verify/Payload/LoopSign.app"
+          nm "$APP/LoopSign" > /tmp/symbols.txt
+          grep -q "LSZSignRun" /tmp/symbols.txt
+          test ! -d "$APP/PlugIns/LoopSignLoopback.appex"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist"
+          (cd build && shasum -a 256 LoopSign-unsigned.ipa > LoopSign-unsigned.ipa.sha256)
+          cat build/LoopSign-unsigned.ipa.sha256
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
           name: LoopSign-unsigned-ipa
-          path: build/LoopSign-unsigned.ipa
+          path: |
+            build/LoopSign-unsigned.ipa
+            build/LoopSign-unsigned.ipa.sha256
           if-no-files-found: error
           retention-days: 14
 

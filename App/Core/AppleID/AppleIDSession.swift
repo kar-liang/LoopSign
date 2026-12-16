@@ -3,6 +3,9 @@ import Observation
 
 /// Apple ID 登录会话：封装 GrandSlam 登录、双重认证、团队列表，并把凭据落到钥匙串。
 /// 密码与登录会话都保存在本机钥匙串（仅本机、首次解锁后可读），供后台自动续签静默重登。
+///
+/// 防锁号：所有登录尝试（手动/静默）都经过 LoginGuard 熔断——拒绝 2 次暂停 15 分钟，
+/// 锁号立即暂停 1 小时并删除已存密码，服务繁忙暂停 10 分钟；登录单飞，避免并发尝试。
 @MainActor
 @Observable
 final class AppleIDSession {
@@ -27,6 +30,7 @@ final class AppleIDSession {
     private(set) var token: AppleIDSessionToken?
     private(set) var teams: [DeveloperTeam] = []
     private var isLoadingTeams = false
+    private var loginInFlight = false
     var selectedTeamID: String = "" {
         didSet { SharedContainer.defaults.set(selectedTeamID, forKey: "appleid.team") }
     }
@@ -35,12 +39,22 @@ final class AppleIDSession {
     private let client: GrandSlamClient
     private let keychainService = "com.loopsign.appleid"
     private let tokenVersionKey = "appleid.tokenVersion"
+    private let guardKey = "appleid.loginGuard"
     /// 2 = SRP 登录 + apptokens 换取的 Xcode 开发者服务令牌（0.1.2 及以前存的是旧格式，需丢弃重登）
     private let currentTokenVersion = 2
+    private var loginGuard: LoginGuard {
+        didSet { persistGuard() }
+    }
 
     init(anisette: AnisetteVault) {
         self.anisette = anisette
         self.client = GrandSlamClient(anisette: anisette)
+        if let data = SharedContainer.defaults.data(forKey: guardKey),
+           let decoded = try? JSONDecoder().decode(LoginGuard.self, from: data) {
+            self.loginGuard = decoded
+        } else {
+            self.loginGuard = LoginGuard()
+        }
         restore()
         if token != nil {
             Task { await loadTeams() }
@@ -52,6 +66,12 @@ final class AppleIDSession {
 
     var selectedTeam: DeveloperTeam? {
         teams.first { $0.teamID == selectedTeamID } ?? teams.first
+    }
+
+    /// 当前登录暂停剩余分钟数（0 表示未暂停），供界面提示。
+    var loginPauseMinutes: Int {
+        let remaining = loginGuard.remainingPause()
+        return remaining > 0 ? max(1, Int(ceil(remaining / 60))) : 0
     }
 
     // MARK: - Session restore
@@ -69,7 +89,7 @@ final class AppleIDSession {
         }
         // 旧版令牌没有 Xcode 开发者服务令牌（会 401）：丢弃会话，保留密码，静默重登一次
         KeychainStore.delete(service: keychainService, account: "session")
-        if !account.isEmpty, storedPassword() != nil {
+        if !account.isEmpty, storedPassword() != nil, loginGuard.canAttempt(manual: false) {
             state = .authenticating
             Task { _ = await silentRelogin() }
         }
@@ -91,6 +111,12 @@ final class AppleIDSession {
         return String(data: data, encoding: .utf8)
     }
 
+    private func persistGuard() {
+        if let data = try? JSONEncoder().encode(loginGuard) {
+            SharedContainer.defaults.set(data, forKey: guardKey)
+        }
+    }
+
     // MARK: - Login
 
     func login(appleID: String, password: String) async {
@@ -99,35 +125,82 @@ final class AppleIDSession {
             state = .failed("请输入 Apple ID 和密码。")
             return
         }
+        guard !loginInFlight else { return }
+        loginGuard.pruneExpiredPause()
+        guard loginGuard.canAttempt(manual: true) else {
+            state = .failed("登录尝试过于频繁，已暂停 \(loginPauseMinutes) 分钟以保护账号。")
+            return
+        }
         account = trimmed
+        loginInFlight = true
         state = .authenticating
+        defer { loginInFlight = false }
         do {
             let outcome = try await client.authenticate(appleID: trimmed, password: password)
             switch outcome {
             case .authenticated(let sessionToken):
+                loginGuard.recordSuccess()
                 finishLogin(token: sessionToken, password: password)
             case .needsTwoFactor(let challenge):
+                // 需要 2FA 说明密码正确：不计入拒绝
+                loginGuard.recordSuccess()
                 state = .twoFactor(challenge)
             }
         } catch {
-            state = .failed(error.localizedDescription)
+            handleLoginFailure(error)
         }
     }
 
     /// 用钥匙串里的密码静默重登（后台续签会话过期时使用）。
     func silentRelogin() async -> Bool {
+        guard !loginInFlight else { return token != nil }
         guard let password = storedPassword(), !account.isEmpty else { return false }
+        loginGuard.pruneExpiredPause()
+        guard loginGuard.canAttempt(manual: false) else {
+            AppLog.warn("auth", "静默重登被熔断暂停（剩余 \(loginPauseMinutes) 分钟）")
+            return false
+        }
+        loginInFlight = true
+        defer { loginInFlight = false }
         do {
             let outcome = try await client.authenticate(appleID: account, password: password)
             if case .authenticated(let sessionToken) = outcome {
+                loginGuard.recordSuccess()
                 finishLogin(token: sessionToken, password: nil)
                 return true
             }
-            state = .failed("需要重新进行双重认证。")
+            // 静默重登遇到 2FA：暂停静默尝试，等用户手动登录完成 2FA
+            await client.reset()
+            loginGuard.recordFailure(.needsInteractive)
+            state = .failed("需要重新进行双重认证，请手动登录。")
+            AppLog.warn("auth", "静默重登需要双重认证，已暂停静默尝试")
             return false
         } catch {
-            state = .failed(error.localizedDescription)
+            handleLoginFailure(error)
             return false
+        }
+    }
+
+    /// 开发者服务返回 401/403 时的自愈：静默重登一次。成功返回 true。
+    func refreshAfterUnauthorized() async -> Bool {
+        AppLog.warn("auth", "开发者服务令牌失效，尝试静默重登")
+        return await silentRelogin()
+    }
+
+    private func handleLoginFailure(_ error: Error) {
+        let kind = AuthFailureKind.classify(error)
+        loginGuard.recordFailure(kind)
+        if kind == .locked {
+            // 锁号通常意味着密码已变更或账号被风控：删已存密码，避免后台反复拿旧密码尝试
+            KeychainStore.delete(service: keychainService, account: "password")
+            AppLog.error("auth", "账号被锁/限流，已删除已存密码并暂停登录 1 小时")
+        } else {
+            AppLog.error("auth", "登录失败（\(kind.storageKey)）：\(error.localizedDescription)")
+        }
+        if loginGuard.remainingPause() > 0 {
+            state = .failed("\(error.localizedDescription)（已暂停登录 \(loginPauseMinutes) 分钟以保护账号）")
+        } else {
+            state = .failed(error.localizedDescription)
         }
     }
 
@@ -152,8 +225,9 @@ final class AppleIDSession {
 
     func submitTrustedDeviceCode(_ code: String) async {
         do {
-            let sessionToken = try await client.submitTrustedDeviceCode(code)
-            finishLogin(token: sessionToken, password: nil)
+            let completion = try await client.submitTrustedDeviceCode(code)
+            loginGuard.recordSuccess()
+            finishLogin(token: completion.token, password: completion.password)
         } catch {
             state = .failed(error.localizedDescription)
         }
@@ -169,8 +243,9 @@ final class AppleIDSession {
 
     func submitSMSCode(_ code: String, phoneID: Int) async {
         do {
-            let sessionToken = try await client.submitSMSCode(code, phoneID: phoneID)
-            finishLogin(token: sessionToken, password: nil)
+            let completion = try await client.submitSMSCode(code, phoneID: phoneID)
+            loginGuard.recordSuccess()
+            finishLogin(token: completion.token, password: completion.password)
         } catch {
             state = .failed(error.localizedDescription)
         }
@@ -192,10 +267,9 @@ final class AppleIDSession {
         isLoadingTeams = true
         teamLoadState = .loading
         defer { isLoadingTeams = false }
-        let developer = makeDeveloperClient(token: token)
         do {
-            let loaded = try await developer.listTeams()
-            guard self.token == token else { return }
+            let loaded = try await listTeamsWithRetry(token: token)
+            guard self.token == token || self.token != nil else { return }
             teams = loaded
             if selectedTeamID.isEmpty || !loaded.contains(where: { $0.teamID == selectedTeamID }) {
                 let preferred = SharedContainer.defaults.string(forKey: "appleid.team") ?? ""
@@ -203,8 +277,18 @@ final class AppleIDSession {
             }
             teamLoadState = loaded.isEmpty ? .empty : .loaded
         } catch {
-            guard self.token == token else { return }
             teamLoadState = .failed(error.localizedDescription)
+        }
+    }
+
+    private func listTeamsWithRetry(token: AppleIDSessionToken) async throws -> [DeveloperTeam] {
+        do {
+            return try await makeDeveloperClient(token: token).listTeams()
+        } catch DeveloperServicesError.unauthorized {
+            guard await refreshAfterUnauthorized(), let refreshed = self.token else {
+                throw DeveloperServicesError.unauthorized
+            }
+            return try await makeDeveloperClient(token: refreshed).listTeams()
         }
     }
 
@@ -227,5 +311,6 @@ final class AppleIDSession {
         teamLoadState = .idle
         SharedContainer.defaults.removeObject(forKey: tokenVersionKey)
         Task { await client.reset() }
+        AppLog.info("auth", "已退出登录")
     }
 }

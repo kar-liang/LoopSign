@@ -1,13 +1,12 @@
 import Foundation
 
-/// 主 App 与回环隧道扩展共用的常量。
-/// 改 Bundle ID / App Group 时只需要改这里 + project.yml + 两个 entitlements。
+/// 应用常量。改 Bundle ID / App Group 时只需要改这里 + project.yml + entitlements。
 public enum LoopbackConstants {
     public static let appGroupID = "group.com.loopsign.app"
-    public static let tunnelBundleID = "com.loopsign.app.loopback"
 
-    /// 回环虚拟网关：App 连接 10.7.0.1:<port>，扩展把连接中继到设备本机 127.0.0.1:<port>。
-    /// 源地址因此变成 10.7.0.1（utun 地址），系统守护进程（remoted / lockdownd）会把它当成远端连接接受。
+    /// 回环虚拟网关：由外部 VPN（LocalDevVPN / StosVPN）提供，App 连接 10.7.0.1:<port>
+    /// 即可到达设备本机服务（源地址为 utun 地址，remoted / lockdownd 会按远端连接接受）。
+    /// LoopSign 不内置隧道扩展，只探测该地址是否可达。
     public static let gateway = "10.7.0.1"
     public static let subnet = "10.7.0.0"
     public static let netmask = "255.255.255.0"
@@ -26,8 +25,11 @@ public enum LoopbackConstants {
     public static let settingsFileName = "settings.json"
     public static let anisetteVaultFileName = "anisette-vault.json"
 
-    /// 本机 AuthKit 拿不到 anisette 时的默认远程服务（anisette-v3-server 兼容，GET / 返回 X-Apple-I-MD* 头）。
-    public static let defaultAnisetteServer = "https://ani.sidestore.io"
+    /// anisette v3 远程配给服务（Windows ADI，本机生成独立 identifier 配给）。
+    /// 旧 v1 共享身份服务（ani.sidestore.io 的 GET /）已被 Apple 拒绝，不再使用。
+    public static let defaultAnisetteServer = "https://ani.jkcoxson.com"
+    /// v3 回退服务器（SideStore 的 Windows ADI 节点）。
+    public static let fallbackAnisetteServer = "https://win.ani.sidestore.io"
 }
 
 public enum SharedContainer {

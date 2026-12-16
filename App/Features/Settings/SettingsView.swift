@@ -23,6 +23,7 @@ struct SettingsView: View {
                 anisetteSection(store: store)
                 backgroundSection
                 pairingSection
+                logSection
                 aboutSection
             }
             .padding(.horizontal, LSTheme.pagePadding)
@@ -59,7 +60,7 @@ struct SettingsView: View {
             settingToggle(title: "自动续签",
                           subtitle: "到期前 36 小时自动刷新描述文件并重签",
                           isOn: Binding(get: { store.settings.autoRenewEnabled }, set: { store.settings.autoRenewEnabled = $0 }))
-            settingToggle(title: "回环连接后立即检查",
+            settingToggle(title: "隧道就绪后立即检查",
                           subtitle: "隧道就绪后马上执行一轮到期续签",
                           isOn: Binding(get: { store.settings.renewOnLoopbackConnect }, set: { store.settings.renewOnLoopbackConnect = $0 }))
             settingToggle(title: "允许蜂窝网络续签",
@@ -86,9 +87,9 @@ struct SettingsView: View {
 
     private func anisetteSection(store: AppStore) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            GlassSectionHeader(title: "Anisette", subtitle: "Apple 登录风控数据；本机获取失败时自动改用远程服务")
+            GlassSectionHeader(title: "Anisette", subtitle: "Apple 登录风控数据；远程 v3 本机配给（Windows ADI）")
 
-            TextField("https://ani.sidestore.io",
+            TextField("https://ani.jkcoxson.com",
                       text: Binding(get: { store.settings.anisetteServerURL }, set: { store.settings.anisetteServerURL = $0 }))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -97,13 +98,15 @@ struct SettingsView: View {
                 .padding(12)
                 .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-            Text("留空使用默认公共服务 \(LoopbackConstants.defaultAnisetteServer)；也可填自建 anisette-v3 服务地址（GET / 返回 X-Apple-I-MD* JSON）。")
+            Text("留空使用默认服务 \(LoopbackConstants.defaultAnisetteServer)，失败时自动回退 \(LoopbackConstants.fallbackAnisetteServer)。v3 配给在本机生成独立 identifier，邮箱与密码不会发给 anisette 服务器。旧 v1 共享身份服务已被 Apple 拒绝，不再使用。")
                 .font(.caption2)
                 .foregroundStyle(Color.lsSecondaryText)
                 .fixedSize(horizontal: false, vertical: true)
 
             if let latest = anisette.latest {
-                infoRow("最近来源", latest.source == "remote" ? "远程服务" : "本机 AuthKit")
+                infoRow("最近来源", latest.source == "remote-v3" ? "远程 v3（本机配给）" : "本机 AuthKit")
+                infoRow("客户端类型", latest.clientInfoKind)
+                infoRow("配给状态", anisette.isProvisioned ? "已配给" : "未配给（首次登录时自动配给）")
                 infoRow("获取时间", RenewalEngine.dateText(latest.capturedAt))
             }
 
@@ -129,8 +132,8 @@ struct SettingsView: View {
         anisetteMessage = nil
         Task {
             if let headers = await anisette.current() {
-                let source = headers.source == "remote" ? "远程服务" : "本机 AuthKit"
-                anisetteMessage = "成功：来源 \(source)，OTP 长度 \(headers.oneTimePassword.count)，机器标识长度 \(headers.machineID.count)"
+                let source = headers.source == "remote-v3" ? "远程 v3（本机配给）" : "本机 AuthKit"
+                anisetteMessage = "成功：来源 \(source)，客户端类型 \(headers.clientInfoKind)，OTP 长度 \(headers.oneTimePassword.count)，机器标识长度 \(headers.machineID.count)"
             } else {
                 anisetteMessage = "失败：\(anisette.lastError ?? "未知错误")"
             }
@@ -160,7 +163,7 @@ struct SettingsView: View {
 
     private var pairingSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            GlassSectionHeader(title: "配对文件", subtitle: "iOS 17+ 远程配对文件，用于回环安装")
+            GlassSectionHeader(title: "配对文件", subtitle: "iOS 17+ 远程配对文件，用于隧道安装")
 
             if let info = pairing.info {
                 infoRow("类型", info.kind == .remote ? "远程配对（RSD）" : (info.kind == .legacy ? "旧版 lockdown 配对" : "未知"))
@@ -171,7 +174,7 @@ struct SettingsView: View {
                     pairingMessage = "配对文件已移除。"
                 }
             } else {
-                Text("尚未导入配对文件。导入后回环隧道才能访问设备安装服务。")
+                Text("尚未导入配对文件。导入后才能通过外部隧道访问设备安装服务。")
                     .font(.caption)
                     .foregroundStyle(Color.lsSecondaryText)
             }
@@ -207,19 +210,47 @@ struct SettingsView: View {
         }
     }
 
+
+    // MARK: - Logs
+
+    private var logSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            GlassSectionHeader(title: "运行日志", subtitle: "常开记录，保留 3 天；导出前已脱敏")
+            infoRow("今日错误", "\(AppLog.errorCountToday()) 条")
+            HStack(spacing: 10) {
+                ShareLink(item: AppLog.todayFileURL) {
+                    Label("导出今日日志", systemImage: "square.and.arrow.up")
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                GlassButton(title: "清空日志", systemImage: "trash") {
+                    AppLog.clearAll()
+                }
+            }
+            Text("登录、续签与隧道探测都会写入日志（不含密码与令牌）。出问题时导出日志即可定位。")
+                .font(.caption2)
+                .foregroundStyle(Color.lsSecondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(LSTheme.cardPadding)
+        .glassCard(cornerRadius: LSTheme.cornerL)
+    }
+
     // MARK: - About
 
     private var aboutSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             GlassSectionHeader(title: "关于与诊断")
             infoRow("版本", Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
-            infoRow("Bundle ID", LoopbackConstants.tunnelBundleID.replacingOccurrences(of: ".loopback", with: ""))
+            infoRow("Bundle ID", Bundle.main.bundleIdentifier ?? "—")
             infoRow("回环网段", "\(LoopbackConstants.subnet)/24 → \(LoopbackConstants.gateway)")
             infoRow("RSD 端口", "\(LoopbackConstants.rsdPort)")
             infoRow("App Group", LoopbackConstants.appGroupID)
-            infoRow("VPN 扩展", vpn.configured ? "已配置" : "未配置")
+            infoRow("外部隧道", vpn.status == .connected ? "就绪" : "未就绪（LocalDevVPN / StosVPN）")
 
-            Text("提示：内置回环 VPN 需要 App 与扩展都带有 NetworkExtension 权限（付费开发者账号或企业签名）。若当前安装包没有该权限，可改用外部回环 VPN（如 LocalDevVPN / StosVPN），App 仍通过 10.7.0.1 访问设备服务。")
+            Text("提示：回环签不内置 VPN。续签与安装前请先连接 LocalDevVPN（或 StosVPN），回环签会通过 10.7.0.1 访问设备服务；隧道未开时只发提醒，不会标记续签失败。")
                 .font(.caption2)
                 .foregroundStyle(Color.lsSecondaryText)
                 .fixedSize(horizontal: false, vertical: true)

@@ -12,6 +12,11 @@ final class AppModel {
     let account: AppleIDSession
     let engine: RenewalEngine
     let scheduler: RenewalScheduler
+    let signViewModel: SignViewModel
+    let folderLibrary: FolderLibrary
+
+    /// 外部打开 IPA（文件 App「用回环签打开」）时请求切到签名页。
+    var requestedTab: RootView.Tab?
 
     init() {
         let store = AppStore()
@@ -29,14 +34,38 @@ final class AppModel {
         self.account = account
         self.engine = engine
         self.scheduler = scheduler
+        self.signViewModel = SignViewModel()
+        self.folderLibrary = FolderLibrary()
 
         scheduler.register()
         scheduler.scheduleNext()
+        AppLog.info("app", "回环签启动")
     }
 
-    /// 首帧之后调用：刷新 VPN 状态、加载团队列表。
+    /// 首帧之后调用：探测外部隧道、加载团队列表。
     func bootstrap() async {
         await vpn.refresh()
         await account.loadTeams()
+        await renewIfTunnelReady()
+    }
+
+    /// 回到前台时调用：外部隧道若已连上，立即补一轮到期续签。
+    func handleForeground() async {
+        await vpn.refresh()
+        await renewIfTunnelReady()
+        await folderLibrary.refresh()
+    }
+
+    private func renewIfTunnelReady() async {
+        guard vpn.status == .connected, store.settings.renewOnLoopbackConnect else { return }
+        await engine.runIfNeeded()
+        scheduler.scheduleNext()
+    }
+
+    /// 处理「用回环签打开」的 IPA：导入并切到签名页。
+    func handleOpenURL(_ url: URL) {
+        guard url.pathExtension.lowercased() == "ipa" else { return }
+        requestedTab = .sign
+        Task { await signViewModel.pickIPA(url: url) }
     }
 }

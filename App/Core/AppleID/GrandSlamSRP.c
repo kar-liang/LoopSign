@@ -111,17 +111,12 @@ void ls_srp_destroy(void *opaque) {
     OPENSSL_clear_free(context, sizeof(*context));
 }
 
-int ls_srp_begin(void *opaque, uint8_t *a2k, size_t capacity, size_t *length) {
-    struct ls_srp_context *context = (struct ls_srp_context *)opaque;
-    if (!context || !a2k || !length || capacity < SRP_WIDTH) return 0;
-    uint8_t private_bytes[SRP_WIDTH];
-    if (RAND_bytes(private_bytes, (int)sizeof(private_bytes)) != 1) return 0;
-    private_bytes[0] |= 0x80;
-
+static int srp_begin_with_private_bytes(struct ls_srp_context *context,
+                                        const uint8_t *private_bytes, size_t private_length,
+                                        uint8_t *a2k, size_t capacity, size_t *length) {
     BN_clear_free(context->a);
     BN_clear_free(context->A);
-    context->a = BN_bin2bn(private_bytes, (int)sizeof(private_bytes), NULL);
-    OPENSSL_cleanse(private_bytes, sizeof(private_bytes));
+    context->a = BN_bin2bn(private_bytes, (int)private_length, NULL);
     context->A = BN_new();
     BN_CTX *bn_context = BN_CTX_new();
     int ok = context->a && context->A && bn_context &&
@@ -134,6 +129,39 @@ int ls_srp_begin(void *opaque, uint8_t *a2k, size_t capacity, size_t *length) {
     OPENSSL_cleanse(context->session_key, sizeof(context->session_key));
     OPENSSL_cleanse(context->expected_m2, sizeof(context->expected_m2));
     return ok;
+}
+
+int ls_srp_begin(void *opaque, uint8_t *a2k, size_t capacity, size_t *length) {
+    struct ls_srp_context *context = (struct ls_srp_context *)opaque;
+    if (!context || !a2k || !length || capacity < SRP_WIDTH) return 0;
+    uint8_t private_bytes[SRP_WIDTH];
+    if (RAND_bytes(private_bytes, (int)sizeof(private_bytes)) != 1) return 0;
+    private_bytes[0] |= 0x80;
+    int ok = srp_begin_with_private_bytes(context, private_bytes, sizeof(private_bytes), a2k, capacity, length);
+    OPENSSL_cleanse(private_bytes, sizeof(private_bytes));
+    return ok;
+}
+
+/* Test hook: deterministic ephemeral for offline SRP vectors. Never call in production paths. */
+int ls_srp_begin_with_ephemeral(void *opaque, const uint8_t *ephemeral, size_t ephemeral_length,
+                                uint8_t *a2k, size_t capacity, size_t *length) {
+    struct ls_srp_context *context = (struct ls_srp_context *)opaque;
+    if (!context || !ephemeral || ephemeral_length == 0 || !a2k || !length || capacity < SRP_WIDTH) return 0;
+    return srp_begin_with_private_bytes(context, ephemeral, ephemeral_length, a2k, capacity, length);
+}
+
+int ls_srp_session_key(void *opaque, uint8_t *output, size_t capacity) {
+    struct ls_srp_context *context = (struct ls_srp_context *)opaque;
+    if (!context || !output || capacity < SHA256_LENGTH || !context->has_key) return 0;
+    memcpy(output, context->session_key, SHA256_LENGTH);
+    return 1;
+}
+
+int ls_srp_expected_m2(void *opaque, uint8_t *output, size_t capacity) {
+    struct ls_srp_context *context = (struct ls_srp_context *)opaque;
+    if (!context || !output || capacity < SHA256_LENGTH || !context->has_key) return 0;
+    memcpy(output, context->expected_m2, SHA256_LENGTH);
+    return 1;
 }
 
 int ls_srp_process_challenge(void *opaque,
@@ -374,6 +402,16 @@ int ls_srp_process_challenge(void *context,
 }
 int ls_srp_verify_m2(void *context, const uint8_t *m2, size_t m2_length) {
     (void)context; (void)m2; (void)m2_length; return 0;
+}
+int ls_srp_begin_with_ephemeral(void *context, const uint8_t *ephemeral, size_t ephemeral_length,
+                                uint8_t *a2k, size_t capacity, size_t *length) {
+    (void)context; (void)ephemeral; (void)ephemeral_length; (void)a2k; (void)capacity; (void)length; return 0;
+}
+int ls_srp_session_key(void *context, uint8_t *output, size_t capacity) {
+    (void)context; (void)output; (void)capacity; return 0;
+}
+int ls_srp_expected_m2(void *context, uint8_t *output, size_t capacity) {
+    (void)context; (void)output; (void)capacity; return 0;
 }
 int ls_srp_decrypt_spd(void *context,
                        const uint8_t *ciphertext, size_t ciphertext_length,

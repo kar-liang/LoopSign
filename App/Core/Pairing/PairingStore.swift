@@ -61,7 +61,7 @@ final class PairingStore {
         }
         let described = Self.describe(plist: plist, importedAt: Date(), fileName: url.lastPathComponent)
         guard described.kind != .unknown else { throw PairingError.missingIdentity }
-        try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+        try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         info = described
         lastError = nil
     }

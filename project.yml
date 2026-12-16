@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.3"
-    CURRENT_PROJECT_VERSION: "4"
+    MARKETING_VERSION: "0.1.4"
+    CURRENT_PROJECT_VERSION: "5"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     TARGETED_DEVICE_FAMILY: "1,2"
     ENABLE_USER_SCRIPT_SANDBOXING: NO
@@ -29,8 +29,6 @@ targets:
       - path: Shared
       - path: Resources
     dependencies:
-      - target: LoopSignLoopback
-        embed: true
       - framework: Vendor/ZSign.xcframework
         embed: false
       - framework: Vendor/OpenSSL.xcframework
@@ -46,33 +44,46 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: App/Core/LoopSign-Bridging-Header.h
         HEADER_SEARCH_PATHS:
           - "$(SRCROOT)/Vendor/ZSign.xcframework/ios-arm64/Headers"
+          - "$(SRCROOT)/Vendor/ZSign.xcframework/ios-arm64-simulator/Headers"
         OTHER_LDFLAGS:
           - "-lc++"
           - "-lz"
+      configs:
+        Debug:
+          ENABLE_TESTABILITY: YES
 
-  LoopSignLoopback:
-    type: app-extension
+  LoopSignTests:
+    type: bundle.unit-test
     platform: iOS
     sources:
-      - path: LoopbackExtension
-        excludes:
-          - "Info.plist"
-      - path: Shared
+      - path: Tests
+      - path: App/Core/AppleID/GrandSlamSRP.c
+    dependencies:
+      - target: LoopSign
+      - framework: Vendor/OpenSSL.xcframework
+        embed: false
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.loopsign.app.loopback
-        PRODUCT_NAME: LoopSignLoopback
-        INFOPLIST_FILE: LoopbackExtension/Info.plist
-        CODE_SIGN_ENTITLEMENTS: LoopbackExtension/LoopSignLoopback.entitlements
-        APPLICATION_EXTENSION_API_ONLY: YES
-        SKIP_INSTALL: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.loopsign.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_OBJC_BRIDGING_HEADER: Tests/LoopSignTests-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/App/Core/AppleID"
+          - "$(SRCROOT)/Vendor/OpenSSL.xcframework/ios-arm64_x86_64-simulator/OpenSSL.framework/Headers"
+          - "$(SRCROOT)/Vendor/OpenSSL.xcframework/ios-arm64-simulator/OpenSSL.framework/Headers"
+          - "$(SRCROOT)/Vendor/OpenSSL.xcframework/ios-arm64/OpenSSL.framework/Headers"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/LoopSign.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/LoopSign"
+        BUNDLE_LOADER: "$(TEST_HOST)"
 
 schemes:
   LoopSign:
     build:
       targets:
         LoopSign: all
-        LoopSignLoopback: all
+    test:
+      targets:
+        - LoopSignTests
+      gatherCoverageData: false
     run:
       config: Debug
     archive:
