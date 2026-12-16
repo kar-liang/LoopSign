@@ -29,6 +29,16 @@ int ls_srp_process_challenge(void *context,
 /// Constant-time verification of the server proof M2.
 int ls_srp_verify_m2(void *context, const uint8_t *m2, size_t m2_length);
 
+/// Test hook: like ls_srp_begin but with a caller-supplied ephemeral (offline SRP vectors).
+int ls_srp_begin_with_ephemeral(void *context, const uint8_t *ephemeral, size_t ephemeral_length,
+                                uint8_t *a2k, size_t capacity, size_t *length);
+
+/// Test hook: copies the derived session key (32 bytes) after a successful challenge.
+int ls_srp_session_key(void *context, uint8_t *output, size_t capacity);
+
+/// Test hook: copies the expected server proof M2 (32 bytes) after a successful challenge.
+int ls_srp_expected_m2(void *context, uint8_t *output, size_t capacity);
+
 /// Decrypts the SRP-protected `spd` plist data into the supplied output buffer.
 int ls_srp_decrypt_spd(void *context,
                        const uint8_t *ciphertext, size_t ciphertext_length,
