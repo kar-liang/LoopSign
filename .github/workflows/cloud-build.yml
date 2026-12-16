@@ -62,11 +62,13 @@ jobs:
         run: |
           set -euo pipefail
           IPA="build/LoopSign-unsigned.ipa"
-          unzip -l "$IPA" | grep -q "Payload/LoopSign.app/Frameworks/OpenSSL.framework/OpenSSL"
+          unzip -l "$IPA" > /tmp/ipa-contents.txt
+          grep -q "Payload/LoopSign.app/Frameworks/OpenSSL.framework/OpenSSL" /tmp/ipa-contents.txt
           rm -rf build/verify && mkdir -p build/verify
           unzip -q "$IPA" -d build/verify
           APP="build/verify/Payload/LoopSign.app"
-          nm "$APP/LoopSign" | grep -q "LSZSignRun"
+          nm "$APP/LoopSign" > /tmp/symbols.txt
+          grep -q "LSZSignRun" /tmp/symbols.txt
           test ! -d "$APP/PlugIns/LoopSignLoopback.appex"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist"
