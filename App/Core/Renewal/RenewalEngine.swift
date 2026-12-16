@@ -66,7 +66,7 @@ final class RenewalEngine {
             try await ensureTransportReady()
         } catch {
             // 隧道未就绪不是应用本身的续签失败：不给记录打失败标记，等隧道连上后下一轮自动补续。
-            if case InstallError.loopbackNotConnected = error {
+            if let installError = error as? InstallError, case .loopbackNotConnected = installError {
                 AppLog.warn("renewal", "外部隧道未就绪，本轮续签跳过（\(due.count) 个到期）")
                 progress = Progress(recordID: nil, appName: "", phase: .failed(error.localizedDescription), detail: error.localizedDescription)
                 return

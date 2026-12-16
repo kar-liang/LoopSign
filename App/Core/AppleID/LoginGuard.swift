@@ -16,6 +16,8 @@ enum AuthFailureKind: Equatable {
 
 /// 登录熔断状态（纯逻辑，可单测）。持久化由 AppleIDSession 负责。
 struct LoginGuard: Codable, Equatable {
+    init() {}
+
     private(set) var rejections: Int = 0
     private(set) var pausedUntil: Date?
     private(set) var pauseReason: String?

@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Security
 
 /// anisette v3 本机配给状态：16 字节随机 identifier + Apple 配给的 adi_pb。
 /// identifier 在本机生成并存钥匙串，每个安装独立——不再与所有客户端共享同一 anisette 身份。

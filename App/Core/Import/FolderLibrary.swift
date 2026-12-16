@@ -84,7 +84,7 @@ final class FolderLibrary {
         }
     }
 
-    private static func scan(bookmark: Data) throws -> [Entry] {
+    private nonisolated static func scan(bookmark: Data) throws -> [Entry] {
         var stale = false
         let folderURL = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
         let scoped = folderURL.startAccessingSecurityScopedResource()
