@@ -40,9 +40,9 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
-	<true/>
+	<false/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>回环签使用本地网络完成设备配对与本地回环隧道诊断。</string>
+	<string>回环签通过外部回环隧道（10.7.0.1）访问本机设备服务，完成签名安装与自动续签。</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>processing</string>
@@ -54,7 +54,7 @@
 		<string>com.loopsign.app.refresh</string>
 	</array>
 	<key>UIFileSharingEnabled</key>
-	<true/>
+	<false/>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>
