@@ -22,7 +22,6 @@ struct HomeView: View {
         .scrollIndicators(.hidden)
         .refreshable {
             await vpn.refresh()
-            await vpn.fetchStats()
         }
     }
 
@@ -50,7 +49,7 @@ struct HomeView: View {
             HStack(spacing: 12) {
                 GlassIconBadge(systemImage: "dot.radiowaves.left.and.right", tint: statusTint, size: 46)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("本地回环隧道")
+                    Text("外部回环隧道")
                         .font(.headline)
                     Text(statusDescription)
                         .font(.caption)
@@ -67,16 +66,16 @@ struct HomeView: View {
                             store.load()
                         }
                     }
-                    GlassButton(title: "断开", systemImage: "stop.fill") {
-                        Task { await vpn.disconnect() }
+                    GlassButton(title: "重新检测", systemImage: "waveform.path.ecg") {
+                        Task { await vpn.refresh() }
                     }
                 }
             } else {
-                GlassProminentButton(title: vpn.status.isBusy ? "正在连接…" : "连接回环",
+                GlassProminentButton(title: vpn.status.isBusy ? "正在检测…" : "检测外部隧道",
                                      systemImage: "link",
                                      tint: LSTheme.teal,
                                      isLoading: vpn.status.isBusy) {
-                    Task { await vpn.connect() }
+                    Task { await vpn.refresh() }
                 }
             }
 
@@ -86,12 +85,12 @@ struct HomeView: View {
                     .foregroundStyle(LSTheme.rose)
             }
 
-            if vpn.status == .connected, let stats = vpn.stats {
+            if vpn.status == .connected, let probe = vpn.lastProbe {
                 Divider().opacity(0.4)
                 HStack(spacing: 18) {
-                    miniStat(title: "活动连接", value: "\(stats.activeConnections)")
-                    miniStat(title: "累计连接", value: "\(stats.totalConnections)")
-                    miniStat(title: "下行流量", value: Self.byteText(stats.bytesFromDevice))
+                    miniStat(title: "隧道探测", value: "\(probe.elapsedMilliseconds) ms")
+                    miniStat(title: "RSD 端口", value: "\(LoopbackConstants.rsdPort)")
+                    miniStat(title: "待续签", value: "\(store.dueRecords.count) 个")
                 }
             }
         }
@@ -224,11 +223,11 @@ struct HomeView: View {
 
     private var statusTitle: String {
         switch vpn.status {
-        case .connected: return "回环在线"
-        case .connecting, .reasserting: return "连接中"
+        case .connected: return "隧道就绪"
+        case .connecting, .reasserting: return "检测中"
         case .disconnecting: return "断开中"
         case .invalid: return "配置异常"
-        case .disconnected, .unknown: return "未连接"
+        case .disconnected, .unknown: return "未就绪"
         }
     }
 
@@ -248,17 +247,17 @@ struct HomeView: View {
     private var statusDescription: String {
         switch vpn.status {
         case .connected:
-            return "10.7.0.0/24 已接入本机回环，其他上网流量不经过隧道"
+            return "外部隧道已连通，可访问本机设备服务自动续签"
         case .connecting:
-            return "正在向系统申请隧道…"
+            return "正在探测 10.7.0.1…"
         case .reasserting:
-            return "系统正在重建隧道…"
+            return "正在重新探测…"
         case .disconnecting:
             return "正在断开…"
         case .invalid:
-            return "VPN 配置无效，请在设置中移除后重试"
+            return "隧道配置异常，请检查外部 VPN 软件"
         default:
-            return "连接后即可访问本机设备服务，实现免电脑自动续签"
+            return "请先连接 LocalDevVPN（或 StosVPN），再回来检测"
         }
     }
 
