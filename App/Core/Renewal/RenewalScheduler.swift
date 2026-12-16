@@ -3,12 +3,14 @@ import BackgroundTasks
 import UserNotifications
 
 /// 后台调度：注册 BGProcessing / BGAppRefresh 任务，按最近到期时间安排下一次唤醒，
-/// 并在剩余不足 24 小时时发本地提醒。
+/// 并在剩余不足 24 小时时发本地提醒（同一应用 12 小时内只提醒一次）。
+/// 续签需要外部回环隧道（LocalDevVPN / StosVPN）：隧道未就绪时只提醒，不标记续签失败。
 @MainActor
 final class RenewalScheduler {
     private let store: AppStore
     private let engine: RenewalEngine
     private var registered = false
+    private let notifyStampKey = "renewal.lastNotify."
 
     init(store: AppStore, engine: RenewalEngine) {
         self.store = store
@@ -59,42 +61,58 @@ final class RenewalScheduler {
     // MARK: - Task handlers
 
     private func run(_ task: BGProcessingTask) async {
-        let gate = TaskCompletionGate()
-        scheduleNext()
-        task.expirationHandler = { gate.finish(task, success: false) }
-        await engine.runIfNeeded()
-        await notifyExpiringSoon()
-        gate.finish(task, success: true)
+        await run(task: task)
     }
 
     private func runRefresh(_ task: BGAppRefreshTask) async {
+        await run(task: task)
+    }
+
+    private func run(task: BGTask) async {
         let gate = TaskCompletionGate()
         scheduleNext()
-        task.expirationHandler = { gate.finish(task, success: false) }
-        await engine.runIfNeeded()
-        await notifyExpiringSoon()
-        gate.finish(task, success: true)
+        let work = Task { @MainActor in
+            await engine.runIfNeeded()
+            await notifyExpiringSoon()
+        }
+        task.expirationHandler = {
+            work.cancel()
+            gate.finish(task, success: false)
+        }
+        await work.value
+        gate.finish(task, success: !work.isCancelled)
     }
 
     // MARK: - Local notifications
 
     private func notifyExpiringSoon() async {
         let center = UNUserNotificationCenter.current()
+        let now = Date()
         for record in store.records where record.remaining > 0 && record.remaining < RenewalPolicy.reminderThreshold {
+            let stampKey = notifyStampKey + record.id.uuidString
+            if let last = SharedContainer.defaults.object(forKey: stampKey) as? Date,
+               now.timeIntervalSince(last) < 12 * 3600 {
+                continue
+            }
             let content = UNMutableNotificationContent()
             content.title = "\(record.name) 即将到期"
             var body = "\(record.remainingText)。"
             if let error = record.lastRenewalError {
                 body += "上次续签失败：\(error)"
             } else {
-                body += "保持回环隧道连接即可自动续签。"
+                body += "连接 LocalDevVPN 并打开回环签即可自动续签。"
             }
             content.body = body
             content.sound = .default
             let request = UNNotificationRequest(identifier: "loopsign.expiry.\(record.id.uuidString)",
                                                 content: content,
                                                 trigger: nil)
-            try? await center.add(request)
+            do {
+                try await center.add(request)
+                SharedContainer.defaults.set(now, forKey: stampKey)
+            } catch {
+                AppLog.warn("renewal", "到期提醒发送失败：\(error.localizedDescription)")
+            }
         }
     }
 }

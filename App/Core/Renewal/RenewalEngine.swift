@@ -65,6 +65,12 @@ final class RenewalEngine {
         do {
             try await ensureTransportReady()
         } catch {
+            // 隧道未就绪不是应用本身的续签失败：不给记录打失败标记，等隧道连上后下一轮自动补续。
+            if case InstallError.loopbackNotConnected = error {
+                AppLog.warn("renewal", "外部隧道未就绪，本轮续签跳过（\(due.count) 个到期）")
+                progress = Progress(recordID: nil, appName: "", phase: .failed(error.localizedDescription), detail: error.localizedDescription)
+                return
+            }
             for record in due {
                 store.update(id: record.id) {
                     $0.lastRenewalError = error.localizedDescription
@@ -77,21 +83,16 @@ final class RenewalEngine {
         }
 
         for record in due {
+            if Task.isCancelled { break }
             await renew(record)
         }
         progress = Progress(recordID: nil, appName: "", phase: .finished, detail: "本轮续签完成")
     }
 
-    /// 确保回环隧道在线、Apple ID 已登录、配对文件就绪。
+    /// 确保外部回环隧道可达、Apple ID 已登录、配对文件就绪。
+    /// 隧道由 LocalDevVPN / StosVPN 提供，本 App 只探测，不代管开关。
     func ensureTransportReady() async throws {
-        if vpn.status != .connected {
-            await vpn.connect()
-            for _ in 0..<12 {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                await vpn.refresh()
-                if vpn.status == .connected { break }
-            }
-        }
+        await vpn.refresh()
         guard vpn.status == .connected else { throw InstallError.loopbackNotConnected }
 
         if account.token == nil {
@@ -141,6 +142,7 @@ final class RenewalEngine {
 
     /// 导入 IPA → 申请证书/描述文件 → 重签名 → 安装 → 建立续签记录。
     func signAndInstall(ipaURL: URL, appleID: String, teamID: String) async throws -> SignedAppRecord {
+        guard !isRunning else { throw AppleAuthError.protocolError("已有签名任务在运行，请等它完成。") }
         isRunning = true
         defer { isRunning = false; lastRunAt = Date() }
 
@@ -154,7 +156,9 @@ final class RenewalEngine {
         progress = Progress(recordID: nil, appName: metadata.appName, phase: .installing, detail: "安装到设备")
         try await installer.install(ipaURL: result.signedURL, bundleID: metadata.bundleID)
 
-        let record = SignedAppRecord(name: metadata.appName,
+        // 同一 Bundle ID + Apple ID 重签时复用原记录（保留续签计数），避免重复记录占满列表。
+        let existing = store.records.first { $0.bundleID == metadata.bundleID && $0.appleID == appleID }
+        var record = SignedAppRecord(name: metadata.appName,
                                      bundleID: metadata.bundleID,
                                      version: metadata.version,
                                      originalIPAPath: ipaURL.path,
@@ -165,7 +169,13 @@ final class RenewalEngine {
                                      profileName: result.profile.name,
                                      signedAt: Date(),
                                      profileExpiresAt: result.profile.expirationDate)
+        if let existing {
+            record.id = existing.id
+            record.renewalCount = existing.renewalCount
+            record.autoRenew = existing.autoRenew
+        }
         store.upsert(record)
+        AppLog.info("renewal", "ID 签成功：\(metadata.appName)（\(metadata.bundleID)），有效期至 \(Self.dateText(result.profile.expirationDate))")
         store.appendEvent(appName: metadata.appName,
                           message: "ID 签成功，有效期至 \(Self.dateText(result.profile.expirationDate))",
                           success: true)
@@ -180,7 +190,20 @@ final class RenewalEngine {
         let signedURL: URL
     }
 
+    /// 准备签名：开发者服务 401/403 时静默重登一次后重试（令牌过期自愈）。
     private func prepareSignedIPA(appleID: String, bundleID: String, inputURL: URL) async throws -> SignedResult {
+        do {
+            return try await prepareSignedIPAOnce(appleID: appleID, bundleID: bundleID, inputURL: inputURL)
+        } catch DeveloperServicesError.unauthorized {
+            AppLog.warn("renewal", "开发者服务令牌失效，静默重登后重试签名准备")
+            guard await account.refreshAfterUnauthorized() else {
+                throw DeveloperServicesError.unauthorized
+            }
+            return try await prepareSignedIPAOnce(appleID: appleID, bundleID: bundleID, inputURL: inputURL)
+        }
+    }
+
+    private func prepareSignedIPAOnce(appleID: String, bundleID: String, inputURL: URL) async throws -> SignedResult {
         guard let token = account.token else { throw AppleAuthError.invalidCredentials }
         let developer = account.makeDeveloperClient(token: token)
 
