@@ -10,7 +10,7 @@ enum InstallError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .loopbackNotConnected: return "本地回环隧道未连接，无法访问设备安装服务。"
+        case .loopbackNotConnected: return "外部回环隧道未就绪：请先连接 LocalDevVPN（或 StosVPN），再重试。"
         case .pairingMissing: return "尚未导入本机配对文件。"
         case .pairingUnsupported(let reason): return "配对文件不可用：\(reason)"
         case .transport(let message): return "回环传输失败：\(message)"
