@@ -2,17 +2,22 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SignView: View {
+    @Environment(AppModel.self) private var model
     @Environment(AppleIDSession.self) private var account
     @Environment(RenewalEngine.self) private var engine
     @Environment(AppStore.self) private var store
     @Environment(LoopbackVPNManager.self) private var vpn
     @Environment(PairingStore.self) private var pairing
 
-    @State private var viewModel = SignViewModel()
     @State private var appleIDInput = ""
     @State private var passwordInput = ""
     @State private var codeInput = ""
     @State private var showImporter = false
+    @State private var showFolderPicker = false
+    @State private var selectedPhoneID: Int?
+
+    private var viewModel: SignViewModel { model.signViewModel }
+    private var folderLibrary: FolderLibrary { model.folderLibrary }
 
     var body: some View {
         ScrollView {
@@ -20,6 +25,7 @@ struct SignView: View {
                 header
                 appleIDCard
                 ipaCard
+                folderCard
                 progressCard
                 resultCard
             }
@@ -30,6 +36,10 @@ struct SignView: View {
         .scrollIndicators(.hidden)
         .onAppear {
             if appleIDInput.isEmpty { appleIDInput = account.account }
+            Task {
+                await vpn.refresh()
+                await folderLibrary.refresh()
+            }
         }
     }
 
@@ -110,6 +120,7 @@ struct SignView: View {
                                  isLoading: account.isBusy) {
                 let id = appleIDInput
                 let pwd = passwordInput
+                passwordInput = ""
                 Task { await account.login(appleID: id, password: pwd) }
             }
 
@@ -205,7 +216,7 @@ struct SignView: View {
 
             ForEach(challenge.trustedPhoneNumbers, id: \.id) { phone in
                 GlassButton(title: "短信验证：\(phone.number)", systemImage: "message.fill") {
-                    viewModel.smsRequested = true
+                    selectedPhoneID = phone.id
                     Task { await account.requestSMS(phoneID: phone.id) }
                 }
             }
@@ -219,16 +230,18 @@ struct SignView: View {
             HStack(spacing: 10) {
                 GlassProminentButton(title: "提交验证码", systemImage: "checkmark.seal.fill", tint: LSTheme.indigo) {
                     let code = codeInput
+                    codeInput = ""
+                    let phoneID = selectedPhoneID
                     Task {
-                        if let phone = challenge.trustedPhoneNumbers.first, viewModel.smsRequested {
-                            await account.submitSMSCode(code, phoneID: phone.id)
+                        if let phoneID {
+                            await account.submitSMSCode(code, phoneID: phoneID)
                         } else {
                             await account.submitTrustedDeviceCode(code)
                         }
                     }
                 }
                 GlassButton(title: "取消") {
-                    viewModel.smsRequested = false
+                    selectedPhoneID = nil
                     codeInput = ""
                     account.cancelTwoFactor()
                 }
@@ -344,7 +357,7 @@ struct SignView: View {
     private var readinessHint: String {
         if !account.isAuthenticated { return "请先登录 Apple ID。" }
         if viewModel.metadata == nil { return "请选择要签名的 IPA。" }
-        if vpn.status != .connected { return "请先在「回环」页连接本地回环隧道。" }
+        if vpn.status != .connected { return "请先连接 LocalDevVPN（或 StosVPN），再到「隧道」页检测。" }
         if !pairing.hasPairing { return "请先在「设置」中导入本机配对文件。" }
         return ""
     }
@@ -360,6 +373,110 @@ struct SignView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
+    }
+
+
+    // MARK: - 文件夹导入
+
+    private var folderCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                GlassIconBadge(systemImage: "folder.fill", tint: LSTheme.indigo, size: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("文件夹导入")
+                        .font(.headline)
+                    Text(folderLibrary.folderName.map { "已选文件夹：\($0)" } ?? "选一个系统文件夹，里面的 IPA 直接点选签名")
+                        .font(.caption)
+                        .foregroundStyle(Color.lsSecondaryText)
+                }
+                Spacer()
+            }
+
+            if let error = folderLibrary.lastError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(LSTheme.rose)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if folderLibrary.hasFolder {
+                if folderLibrary.isLoading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在扫描文件夹…")
+                            .font(.caption)
+                            .foregroundStyle(Color.lsSecondaryText)
+                    }
+                } else if folderLibrary.entries.isEmpty {
+                    Text("文件夹里还没有 IPA。把安装包放进去后点刷新。")
+                        .font(.caption)
+                        .foregroundStyle(Color.lsSecondaryText)
+                } else {
+                    VStack(spacing: 8) {
+                        ForEach(folderLibrary.entries) { entry in
+                            Button {
+                                Task { await viewModel.pickIPA(url: entry.url) }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "shippingbox.fill")
+                                        .foregroundStyle(LSTheme.teal)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(entry.name)
+                                            .font(.footnote.weight(.medium))
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Text(entry.sizeText + (entry.modifiedAt.map { " · " + HomeView.timeText($0) } ?? ""))
+                                            .font(.caption2)
+                                            .foregroundStyle(Color.lsSecondaryText)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(Color.lsSecondaryText)
+                                }
+                                .padding(10)
+                                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
+                GlassButton(title: folderLibrary.hasFolder ? "更换文件夹" : "选择文件夹",
+                            systemImage: "folder.badge.plus") {
+                    showFolderPicker = true
+                }
+                .fileImporter(isPresented: $showFolderPicker,
+                              allowedContentTypes: [.folder],
+                              allowsMultipleSelection: false) { result in
+                    switch result {
+                    case .success(let urls):
+                        guard let url = urls.first else { return }
+                        Task { await folderLibrary.pickFolder(url: url) }
+                    case .failure(let error):
+                        let nsError = error as NSError
+                        if nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError { return }
+                        viewModel.importError = error.localizedDescription
+                    }
+                }
+                if folderLibrary.hasFolder {
+                    GlassButton(title: "刷新", systemImage: "arrow.clockwise", isEnabled: !folderLibrary.isLoading) {
+                        Task { await folderLibrary.refresh() }
+                    }
+                    GlassButton(title: "移除", systemImage: "trash") {
+                        folderLibrary.removeFolder()
+                    }
+                }
+            }
+
+            Text("也可以在「文件」App 里点 IPA，选「用回环签打开」直接导入。")
+                .font(.caption2)
+                .foregroundStyle(Color.lsSecondaryText)
+        }
+        .padding(LSTheme.cardPadding)
+        .glassCard(cornerRadius: LSTheme.cornerL)
     }
 
     // MARK: - Progress
