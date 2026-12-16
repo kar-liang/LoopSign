@@ -81,7 +81,7 @@ build_slice() {
   rm -rf "$obj" && mkdir -p "$obj"
   local flags="-arch arm64 $min_flag -isysroot $sdk -O2 -DNDEBUG -w"
 
-  echo "==> 编译 zsign 源码（$sdk_name）"
+  echo "==> 编译 zsign 源码（${sdk_name}）"
   local index=0 file name base
   for file in "$SRC"/*.cpp; do
     name="$(basename "$file")"
@@ -90,14 +90,14 @@ build_slice() {
     "$cxx" $flags -std=c++17 $INCLUDES -c "$file" -o "$obj/z_${index}_${name%.cpp}.o"
   done
 
-  echo "==> 编译 common 源码（$sdk_name）"
+  echo "==> 编译 common 源码（${sdk_name}）"
   for file in "$SRC"/common/*.cpp; do
     name="$(basename "$file")"
     index=$((index + 1))
     "$cxx" $flags -std=c++17 $INCLUDES -c "$file" -o "$obj/c_${index}_${name%.cpp}.o"
   done
 
-  echo "==> 编译 third-party（$sdk_name）"
+  echo "==> 编译 third-party（${sdk_name}）"
   while IFS= read -r -d '' file; do
     base="$(basename "$file")"
     case "$base" in
@@ -110,10 +110,10 @@ build_slice() {
     esac
   done < <(find "$SRC/third-party" -type f \( -name '*.c' -o -name '*.cpp' \) -print0)
 
-  echo "==> 编译胶水层 ZSignGlue.cpp（$sdk_name）"
+  echo "==> 编译胶水层 ZSignGlue.cpp（${sdk_name}）"
   "$cxx" $flags -std=c++17 $INCLUDES -c "$ROOT/Vendor/zsign_glue/ZSignGlue.cpp" -o "$obj/glue.o"
 
-  echo "==> 打包静态库（$sdk_name）"
+  echo "==> 打包静态库（${sdk_name}）"
   rm -f "$out_lib"
   libtool -static -o "$out_lib" "$obj"/*.o
 }
