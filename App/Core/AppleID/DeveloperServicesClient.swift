@@ -30,6 +30,19 @@ struct AppIDRecord: Codable, Hashable, Sendable {
     let name: String
 }
 
+/// 开发者服务错误。unauthorized（401/403）表示登录态失效，上层应静默重登后重试一次。
+enum DeveloperServicesError: LocalizedError {
+    case unauthorized
+    case http(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .unauthorized: return "登录态已失效，请重新登录后重试。"
+        case .http(let status): return "开发者服务 HTTP \(status)，请检查网络后重试。"
+        }
+    }
+}
+
 // MARK: - Client
 
 /// Apple Developer Services 客户端（developerservices2），协议对齐 AltSign：
@@ -52,7 +65,7 @@ actor DeveloperServicesClient {
         static let actionBase = "https://developerservices2.apple.com/services/QH65B2/"
         static let servicesBase = "https://developerservices2.apple.com/services/v1/"
         static let appInfo = "com.apple.gs.xcode.auth"
-        static let xcodeVersion = "11.2 (11B41)"
+        static let xcodeVersion = "27.0 (27A5218g)"
     }
 
     private let session: AppleIDSessionToken
@@ -295,10 +308,12 @@ actor DeveloperServicesClient {
             throw AppleAuthError.network("无 HTTP 响应")
         }
         guard (200..<300).contains(http.statusCode) else {
-            let hint = [401, 403].contains(http.statusCode)
-                ? "登录态可能已失效，请重新登录后重试。"
-                : "请检查网络后重试。"
-            throw AppleAuthError.network("开发者服务 HTTP \(http.statusCode)：\(hint)")
+            if [401, 403].contains(http.statusCode) {
+                AppLog.warn("devservices", "HTTP \(http.statusCode)，登录态失效")
+                throw DeveloperServicesError.unauthorized
+            }
+            AppLog.error("devservices", "HTTP \(http.statusCode)")
+            throw DeveloperServicesError.http(http.statusCode)
         }
         return (data, response)
     }
