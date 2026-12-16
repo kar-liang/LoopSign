@@ -79,13 +79,13 @@ final class AppStore {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(records) {
-            try? data.write(to: recordsURL, options: [.atomic, .completeFileProtection])
+            try? data.write(to: recordsURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
     }
 
     private func persistSettings() {
         if let data = try? JSONEncoder().encode(settings) {
-            try? data.write(to: settingsURL, options: [.atomic, .completeFileProtection])
+            try? data.write(to: settingsURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
         syncSharedDefaults()
     }
@@ -99,7 +99,7 @@ final class AppStore {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         if let data = try? encoder.encode(events) {
-            try? data.write(to: eventsURL, options: [.atomic, .completeFileProtection])
+            try? data.write(to: eventsURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
     }
 }
