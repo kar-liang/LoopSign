@@ -25,8 +25,9 @@ final class PairSetupCryptoTests: XCTestCase {
     }
 
     func testBuildM5MatchesVector() throws {
+        let sessionKey = data("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")
         let m5 = try PairSetupCrypto.buildM5(
-            material: material, sessionKey: data("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"), sendingHost: "LoopSign")
+            material: material, sessionKey: sessionKey, sendingHost: "LoopSign")
         XCTAssertEqual(m5.count, 315)
         let items = try TLV8.decode(m5)
         XCTAssertEqual(TLV8.value(items, tag: .state), Data([0x05]))
@@ -37,7 +38,7 @@ final class PairSetupCryptoTests: XCTestCase {
             info: Data("Pair-Setup-Encrypt-Info".utf8),
             outputByteCount: 32)
         let plaintext = try PairVerifyCrypto.chachaDecrypt(
-            key: setupKey.withUnsafeBytes { Data($0) },
+            key: setupKey.withUnsafeBytes { Data(Array($0)) },
             nonce: PairVerifyCrypto.pvNonce("PS-Msg05"),
             ciphertext: encrypted)
         let sub = try TLV8.decode(plaintext)
@@ -50,7 +51,7 @@ final class PairSetupCryptoTests: XCTestCase {
             salt: Data("Pair-Setup-Controller-Sign-Salt".utf8),
             info: Data("Pair-Setup-Controller-Sign-Info".utf8),
             outputByteCount: 32)
-        let signBuffer = signSalt.withUnsafeBytes { Data($0) } + Data("test-identifier-0001".utf8) + data("03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8")
+        let signBuffer = signSalt.withUnsafeBytes { Data(Array($0)) } + Data("test-identifier-0001".utf8) + data("03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8")
         let publicKey = try Curve25519.Signing.PublicKey(rawRepresentation: data("03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"))
         XCTAssertTrue(publicKey.isValidSignature(signature, for: signBuffer))
     }
