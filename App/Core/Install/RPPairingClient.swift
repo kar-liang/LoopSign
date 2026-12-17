@@ -23,7 +23,9 @@ final class RPPairingClient {
 
     static let sendingHost = "LoopSign"
 
-    private let stream: ByteStream
+    private var stream: ByteStream
+    /// 真机重连工厂：iOS 配对服务在 pair-verify 失败后结束连接，setup 须在新连接上进行。
+    private var reconnectFactory: (() async throws -> ByteStream)?
     private var envelope = RPPairingEnvelope()
     private var encryptedSequence: UInt64 = 0
     private(set) var encryptionKey: Data?
@@ -38,8 +40,23 @@ final class RPPairingClient {
                         port: UInt16 = UInt16(clamping: LoopbackConstants.rsdPort)) async throws -> RPPairingClient {
         let stream = try await NWByteStream.connect(host: host, port: port)
         let client = RPPairingClient(stream: stream)
+        client.reconnectFactory = { try await NWByteStream.connect(host: host, port: port) }
         try await client.handshake()
         return client
+    }
+
+    /// 关旧连接、建新连接并重新握手（信封与加密序号归零）。
+    private func reconnect() async throws {
+        guard let reconnectFactory else { return }
+        stream.close()
+        stream = try await reconnectFactory()
+        envelope = RPPairingEnvelope()
+        encryptedSequence = 0
+        encryptionKey = nil
+        clientKey = nil
+        serverKey = nil
+        try await handshake()
+        AppLog.info("install", "预检后重连并握手成功")
     }
 
     func close() {
@@ -115,6 +132,7 @@ final class RPPairingClient {
             return material
         } catch ClientError.pairVerifyFailed {
             AppLog.info("install", "pair-verify 预检被拒（预期），转入 pair-setup")
+            try await reconnect()
         }
 
         try await stream.write(envelope.framePlain(payload: RPPairingEnvelope.setupPairingDataPayload(
