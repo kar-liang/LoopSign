@@ -215,7 +215,7 @@ actor AnisetteV3Provider {
                         let response = try await GrandSlamTransport.plistPost(
                             url: startURL,
                             body: [:],
-                            wrap: true,
+                            wrap: true, emptyHeader: true,
                             clientInfo: clientInfo,
                             extraHeaders: provisioningHeaders)
                         guard let spim = response["spim"] as? String, !spim.isEmpty else {
@@ -229,7 +229,7 @@ actor AnisetteV3Provider {
                         let response = try await GrandSlamTransport.plistPost(
                             url: finishURL,
                             body: ["cpim": cpim],
-                            wrap: true,
+                            wrap: true, emptyHeader: true,
                             clientInfo: clientInfo,
                             extraHeaders: provisioningHeaders)
                         guard let ptm = response["ptm"] as? String,
