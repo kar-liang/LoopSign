@@ -24,11 +24,23 @@ final class AnisetteStateTests: XCTestCase {
         XCTAssertNil(state.adiPB)
     }
 
+    func testClientInfoDecodesServerJSON() throws {
+        // jkcoxson / SideStore v3 服务器的真实响应形状（snake_case 键名）。
+        let json = #"{"client_info":"<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>","user_agent":"akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0"}"#
+        let info = try JSONDecoder().decode(AnisetteClientInfo.self, from: Data(json.utf8))
+        XCTAssertEqual(info.kind, "macos")
+        XCTAssertTrue(info.isUsableForRemoteLogin)
+        XCTAssertFalse(info.userAgent.isEmpty)
+    }
+
     func testClientInfoKind() {
         XCTAssertEqual(AnisetteClientInfo(clientInfo: "<Windows;10.0> <com.apple.AuthKit/1>", userAgent: "").kind, "windows")
         XCTAssertEqual(AnisetteClientInfo(clientInfo: "<Mac15,7> <macOS;27.0> <com.apple.AuthKit/1>", userAgent: "").kind, "macos")
-        XCTAssertFalse(AnisetteClientInfo(clientInfo: "<Mac15,7> <macOS;27.0>", userAgent: "").isUsableForRemoteLogin)
+        // v3 本机独立配给不按 ADI 类型拒绝（主流 v3 服务器 client_info 即 macOS ADI）；
+        // 类型只用于日志，GSA 真拒绝时由登录熔断兜底。
+        XCTAssertTrue(AnisetteClientInfo(clientInfo: "<Mac15,7> <macOS;27.0>", userAgent: "").isUsableForRemoteLogin)
         XCTAssertTrue(AnisetteClientInfo(clientInfo: "<Windows;10.0>", userAgent: "").isUsableForRemoteLogin)
+        XCTAssertFalse(AnisetteClientInfo(clientInfo: "", userAgent: "").isUsableForRemoteLogin)
     }
 
     func testServerNormalization() {
