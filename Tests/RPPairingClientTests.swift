@@ -126,7 +126,7 @@ final class DeviceSimulatorStream: ByteStream {
     private func handlePairVerify(_ tlv: Data) throws {
         if rejectFirstVerify, !verifyRejectedOnce {
             verifyRejectedOnce = true
-            enqueuePairingData(TLV8.encode([(.state, Data([0x02])), (.error, Data([0x01]))]))
+            try enqueuePairingData(TLV8.encode([(.state, Data([0x02])), (.error, Data([0x01]))]))
             return
         }
         let items = try TLV8.decode(tlv)
