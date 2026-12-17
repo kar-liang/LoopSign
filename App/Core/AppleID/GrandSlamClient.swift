@@ -39,6 +39,14 @@ struct TwoFactorChallenge: Equatable, Sendable {
     var canUseSMS: Bool { !trustedPhoneNumbers.isEmpty }
 }
 
+/// complete 响应后的双重认证路由（纯逻辑，供单测覆盖）。
+enum TwoFactorRoute: Equatable {
+    case none        // 无需 2FA（含 au == repair：账号未设置双重认证）
+    case device      // 受信任设备推送
+    case sms         // 短信验证码
+    case alreadySent // hsc 409：验证码已发送
+}
+
 /// GrandSlam 登录成功后得到的会话凭据，供 developer services 使用。
 struct AppleIDSessionToken: Codable, Equatable, Sendable {
     var appleID: String
@@ -212,8 +220,14 @@ actor GrandSlamClient {
             throw AppleAuthError.protocolError("解密后的 spd 缺少 sk / c，无法申请开发者服务令牌。")
         }
 
-        // AltSign 语义：Status.au == trustedDeviceSecondaryAuth 表示需要双重认证
-        if (statusBlock["au"] as? String) == "trustedDeviceSecondaryAuth" {
+        // Status.au 路由（对齐 isideload）：trustedDeviceSecondaryAuth=设备推送，
+        // secondaryAuth=短信，repair=未设置 2FA 直接放行，未知 au 按需要 2FA 处理；
+        // hsc 409 表示验证码已发送。跳过 2FA 直接申请令牌会被 Apple 以 -22411 拒绝。
+        let au = statusBlock["au"] as? String
+        let hsc = statusBlock.intValue("hsc") ?? 0
+        AppLog.info("auth", "complete 状态 au=\(au ?? "无") hsc=\(hsc)")
+        let route = Self.twoFactorRoute(au: au, hsc: hsc)
+        if route != .none {
             pending = Pending(appleID: appleID,
                               password: password,
                               adsid: adsid,
@@ -221,10 +235,15 @@ actor GrandSlamClient {
                               sk: sk,
                               challenge: spdChallenge,
                               accountName: accountName)
-            let phones = parsePhoneNumbers(statusBlock["trustedPhoneNumbers"])
+            var phones = parsePhoneNumbers(statusBlock["trustedPhoneNumbers"])
             var trustedCount = statusBlock.int("trustedDeviceCount", default: 0)
-            if trustedCount == 0 && phones.isEmpty { trustedCount = 1 }
-            AppLog.info("auth", "需要双重认证（受信任设备 \(trustedCount)，手机号 \(phones.count)）")
+            if route == .sms {
+                trustedCount = 0
+                if phones.isEmpty { phones = [TrustedPhoneNumber(id: 1, number: "受信任手机号", pushMode: nil)] }
+            } else if trustedCount == 0 && phones.isEmpty {
+                trustedCount = 1
+            }
+            AppLog.info("auth", "需要双重认证（au=\(au ?? "无")，受信任设备 \(trustedCount)，手机号 \(phones.count)）")
             return .needsTwoFactor(TwoFactorChallenge(adsid: adsid,
                                                       gsIdmsToken: gsToken,
                                                       trustedDeviceCount: trustedCount,
@@ -319,83 +338,135 @@ actor GrandSlamClient {
 
     // MARK: - 双重认证
 
-    /// 请求向受信任设备推送验证码。
+    /// 请求向受信任设备推送验证码（对齐 isideload：GET bag 的 trustedDeviceSecondaryAuth）。
     func requestTrustedDevicePush() async throws {
         let state = try requirePending()
         let headers = try await currentAnisette()
-        let response = try await authPost(path: "/auth/verify/trusteddevice",
-                                          body: ["o": "init", "cpd": baseCPD(state: state)],
-                                          headers: headers)
-        try assertNoError(response, stage: "trusteddevice-init")
+        let info = clientInfo(from: headers)
+        let url = await GrandSlamTransport.bagURL("trustedDeviceSecondaryAuth", clientInfo: info,
+                                                  fallback: "https://gsa.apple.com/auth/verify/trusteddevice")
+        let (status, _) = try await authRequest(method: "GET", url: url, state: state, headers: headers)
+        guard (200..<300).contains(status) else {
+            throw AppleAuthError.server(code: status, message: "请求受信任设备验证码失败（HTTP \(status)）")
+        }
+        AppLog.info("auth", "已请求受信任设备推送验证码")
     }
 
-    /// 提交受信任设备上显示的六位验证码。
+    /// 提交受信任设备上显示的六位验证码（对齐 isideload：GET validateCode + security-code 头）。
     func submitTrustedDeviceCode(_ code: String) async throws -> TwoFactorCompletion {
         let state = try requirePending()
         let headers = try await currentAnisette()
-        var cpd = baseCPD(state: state)
-        cpd["securityCode"] = ["code": code]
-        let response = try await authPost(path: "/auth/verify/trusteddevice/securitycode",
-                                          body: ["o": "complete", "cpd": cpd],
-                                          headers: headers)
-        return try await finishTwoFactor(response, state: state)
+        let info = clientInfo(from: headers)
+        let url = await GrandSlamTransport.bagURL("validateCode", clientInfo: info,
+                                                  fallback: "https://gsa.apple.com/auth/verify/trusteddevice/securitycode")
+        let (status, data) = try await authRequest(method: "GET", url: url, state: state, headers: headers,
+                                                   extraHeaders: ["security-code": code])
+        guard (200..<300).contains(status) else {
+            throw AppleAuthError.server(code: status, message: "提交验证码失败（HTTP \(status)）")
+        }
+        if let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
+            let statusBlock = plist.dictionary("Status")
+            let ec = plist.int("ec", default: statusBlock.int("ec", default: 0))
+            if ec != 0 {
+                let em = (plist["em"] as? String) ?? (statusBlock["em"] as? String) ?? ""
+                AppLog.error("auth", "受信任设备验证码校验失败 ec=\(ec) em=\(em)")
+                throw AppleAuthError.server(code: ec, message: em.isEmpty ? "验证码校验失败" : em)
+            }
+        }
+        AppLog.info("auth", "受信任设备验证码校验通过，重新登录")
+        return try await reloginAfterTwoFactor(state: state)
     }
 
-    /// 请求向指定受信任手机号发送短信验证码。
+    /// 请求向指定受信任手机号发送短信验证码（对齐 isideload：PUT JSON）。
     func requestSMS(to phoneID: Int) async throws {
         let state = try requirePending()
         let headers = try await currentAnisette()
-        var cpd = baseCPD(state: state)
-        cpd["phoneNumber"] = ["id": phoneID]
-        let response = try await authPost(path: "/auth/verify/phone",
-                                          body: ["o": "init", "cpd": cpd],
-                                          headers: headers)
-        try assertNoError(response, stage: "phone-init")
+        let body: [String: Any] = ["phoneNumber": ["id": phoneID], "mode": "sms"]
+        let (status, data) = try await authRequest(method: "PUT", url: "https://gsa.apple.com/auth/verify/phone",
+                                                   state: state, headers: headers, jsonBody: body)
+        if (200..<300).contains(status) {
+            AppLog.info("auth", "已请求短信验证码（手机号 id=\(phoneID)）")
+            return
+        }
+        let (code, message) = Self.smsServiceError(data)
+        // -22979/-22981：Apple 拒绝重发，但上一条验证码仍有效，按已发送处理。
+        if code == "-22979" || code == "-22981" {
+            AppLog.warn("auth", "短信重发被拒（\(code)），沿用上一条验证码")
+            return
+        }
+        AppLog.error("auth", "请求短信验证码失败 HTTP \(status) code=\(code) \(message)")
+        throw AppleAuthError.server(code: Int(code) ?? status, message: message.isEmpty ? "请求短信验证码失败" : message)
     }
 
-    /// 提交短信验证码。
+    /// 提交短信验证码（对齐 isideload：POST JSON）。
     func submitSMSCode(_ code: String, phoneID: Int) async throws -> TwoFactorCompletion {
         let state = try requirePending()
         let headers = try await currentAnisette()
-        var cpd = baseCPD(state: state)
-        cpd["phoneNumber"] = ["id": phoneID]
-        cpd["securityCode"] = ["code": code]
-        let response = try await authPost(path: "/auth/verify/phone/securitycode",
-                                          body: ["o": "complete", "cpd": cpd],
-                                          headers: headers)
-        return try await finishTwoFactor(response, state: state)
+        let body: [String: Any] = ["securityCode": ["code": code], "phoneNumber": ["id": phoneID], "mode": "sms"]
+        let (status, data) = try await authRequest(method: "POST", url: "https://gsa.apple.com/auth/verify/phone/securitycode",
+                                                   state: state, headers: headers, jsonBody: body)
+        guard (200..<300).contains(status) else {
+            let (errorCode, message) = Self.smsServiceError(data)
+            AppLog.error("auth", "短信验证码校验失败 HTTP \(status) code=\(errorCode) \(message)")
+            throw AppleAuthError.server(code: Int(errorCode) ?? status, message: message.isEmpty ? "验证码校验失败" : message)
+        }
+        AppLog.info("auth", "短信验证码校验通过，重新登录")
+        return try await reloginAfterTwoFactor(state: state)
     }
+
+    /// 2FA 校验通过后完整重新登录（对齐 isideload 的 NeedsLogin）：新一轮 SRP complete
+    /// 不再要求 2FA，随后在 authenticate 内申请开发者服务令牌。
+    private func reloginAfterTwoFactor(state: Pending) async throws -> TwoFactorCompletion {
+        pending = nil
+        let outcome = try await authenticate(appleID: state.appleID, password: state.password)
+        switch outcome {
+        case .authenticated(let token):
+            AppLog.info("auth", "双重认证后重新登录成功")
+            return TwoFactorCompletion(token: token, password: state.password)
+        case .needsTwoFactor:
+            throw AppleAuthError.protocolError("双重认证后仍被要求验证，请稍后再试。")
+        }
+    }
+
+    /// /auth/verify 接口的通用请求：anisette 以 HTTP 头发送，另带 X-Apple-Identity-Token。
+    private func authRequest(method: String, url: String, state: Pending, headers: AnisetteHeaders,
+                             extraHeaders: [String: String] = [:], jsonBody: [String: Any]? = nil) async throws -> (Int, Data) {
+        guard let endpoint = URL(string: url) else { throw AppleAuthError.network("无效地址 \(url)") }
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = method
+        request.timeoutInterval = 30
+        let info = clientInfo(from: headers)
+        GrandSlamTransport.applyBaseHeaders(to: &request, clientInfo: info)
+        request.setValue(headers.oneTimePassword, forHTTPHeaderField: "X-Apple-I-MD")
+        request.setValue(headers.machineID, forHTTPHeaderField: "X-Apple-I-MD-M")
+        request.setValue(headers.routingInfo, forHTTPHeaderField: "X-Apple-I-MD-RINFO")
+        request.setValue(headers.deviceUniqueIdentifier, forHTTPHeaderField: "X-Mme-Device-Id")
+        if !headers.localUserID.isEmpty { request.setValue(headers.localUserID, forHTTPHeaderField: "X-Apple-I-MD-LU") }
+        let identity = Data("\(state.adsid):\(state.gsIdmsToken)".utf8).base64EncodedString()
+        request.setValue(identity, forHTTPHeaderField: "X-Apple-Identity-Token")
+        for (key, value) in extraHeaders { request.setValue(value, forHTTPHeaderField: key) }
+        if let jsonBody {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: jsonBody)
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw AppleAuthError.network("无 HTTP 响应") }
+        return (http.statusCode, data)
+    }
+
+    /// 短信接口的服务错误解析：JSON 形如 {"serviceErrors":[{"code":"-21669","title":...,"message":...}]}。
+    private static func smsServiceError(_ data: Data) -> (String, String) {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let errors = json["serviceErrors"] as? [[String: Any]],
+              let first = errors.first else { return ("", "") }
+        let code = (first["code"] as? String) ?? ""
+        let message = (first["message"] as? String) ?? (first["title"] as? String) ?? ""
+        return (code, message)
+    }
+
 
     func reset() {
         pending = nil
-    }
-
-    /// 2FA 校验通过后，用 Pending 里保留的 sk/c 补申请 Xcode 令牌（与直登路径一致），
-    /// 并把密码交回上层持久化——否则后台静默重登与开发者服务都会失败。
-    private func finishTwoFactor(_ response: [String: Any], state: Pending) async throws -> TwoFactorCompletion {
-        let status = response.dictionary("Status")
-        let ec = response.int("ec", default: status.int("ec", default: 0))
-        let em = (response["em"] as? String) ?? (status["em"] as? String) ?? ""
-        if ec != 0 {
-            AppLog.error("auth", "双重认证失败 ec=\(ec) em=\(em)")
-            throw AppleAuthError.server(code: ec, message: em.isEmpty ? "验证码校验失败" : em)
-        }
-        let headers = try await currentAnisette()
-        let appToken = try await fetchXcodeAppToken(sk: state.sk,
-                                                    adsid: state.adsid,
-                                                    gsIdmsToken: state.gsIdmsToken,
-                                                    challenge: state.challenge,
-                                                    headers: headers)
-        pending = nil
-        AppLog.info("auth", "双重认证完成，已取得开发者服务令牌")
-        let token = AppleIDSessionToken(appleID: state.appleID,
-                                        dsid: state.adsid,
-                                        authToken: appToken,
-                                        adsid: state.adsid,
-                                        gsIdmsToken: state.gsIdmsToken,
-                                        accountName: state.accountName,
-                                        createdAt: Date())
-        return TwoFactorCompletion(token: token, password: state.password)
     }
 
     // MARK: - SRP
@@ -464,16 +535,6 @@ actor GrandSlamClient {
         return cpd
     }
 
-    private func baseCPD(state: Pending) -> [String: Any] {
-        var cpd: [String: Any] = [
-            "AppleID": state.appleID,
-            "adsid": state.adsid,
-            "ClientInfo": ["AppleIDClientIdentifier": clientID, "ClientVersion": "1.0"]
-        ]
-        if !state.gsIdmsToken.isEmpty { cpd["GsIdmsToken"] = state.gsIdmsToken }
-        return cpd
-    }
-
     // MARK: - Networking
 
     private func clientInfo(from headers: AnisetteHeaders) -> AnisetteClientInfo {
@@ -489,23 +550,6 @@ actor GrandSlamClient {
         return try await GrandSlamTransport.plistPost(url: url, body: body, wrap: true, clientInfo: info)
     }
 
-    /// /auth/verify 旧接口：不封装 Header/Request，anisette 以 HTTP 头发送。
-    private func authPost(path: String, body: [String: Any], headers: AnisetteHeaders) async throws -> [String: Any] {
-        let info = clientInfo(from: headers)
-        var extra: [String: String] = [
-            "X-Apple-I-MD": headers.oneTimePassword,
-            "X-Apple-I-MD-M": headers.machineID,
-            "X-Apple-I-MD-RINFO": headers.routingInfo,
-            "X-Mme-Device-Id": headers.deviceUniqueIdentifier
-        ]
-        if !headers.localUserID.isEmpty { extra["X-Apple-I-MD-LU"] = headers.localUserID }
-        return try await GrandSlamTransport.plistPost(url: baseURL.absoluteString + path,
-                                                      body: body,
-                                                      wrap: false,
-                                                      clientInfo: info,
-                                                      extraHeaders: extra)
-    }
-
     private func currentAnisette() async throws -> AnisetteHeaders {
         guard let headers = await anisette.current() else {
             let reason = (await anisette.lastError) ?? "anisette 不可用"
@@ -517,6 +561,21 @@ actor GrandSlamClient {
     private func requirePending() throws -> Pending {
         guard let pending else { throw AppleAuthError.twoFactorNotStarted }
         return pending
+    }
+
+    static func twoFactorRoute(au: String?, hsc: Int) -> TwoFactorRoute {
+        if let au, !au.isEmpty {
+            switch au {
+            case "trustedDeviceSecondaryAuth": return .device
+            case "secondaryAuth": return .sms
+            case "repair": return .none
+            default:
+                AppLog.warn("auth", "未知 au=\(au)，按需要双重认证处理")
+                return .device
+            }
+        }
+        if hsc == 409 { return .alreadySent }
+        return .none
     }
 
     /// GrandSlam 要求 anisette resync 时返回 sim（Status.hsc == 434，sim 在 Status.X-Apple-I-MD-DATA）。

@@ -25,6 +25,8 @@ final class AppleIDSession {
     }
 
     private(set) var state: State = .idle
+    /// 双重认证过程中的错误提示（验证码错误等），不退出 2FA 流程。
+    private(set) var twoFactorError: String?
     private(set) var teamLoadState: TeamLoadState = .idle
     private(set) var account: String = ""
     private(set) var token: AppleIDSessionToken?
@@ -218,40 +220,46 @@ final class AppleIDSession {
     func requestTrustedDevicePush() async {
         do {
             try await client.requestTrustedDevicePush()
+            twoFactorError = nil
         } catch {
-            state = .failed(error.localizedDescription)
+            twoFactorError = error.localizedDescription
         }
     }
 
     func submitTrustedDeviceCode(_ code: String) async {
         do {
             let completion = try await client.submitTrustedDeviceCode(code)
+            twoFactorError = nil
             loginGuard.recordSuccess()
             finishLogin(token: completion.token, password: completion.password)
         } catch {
-            state = .failed(error.localizedDescription)
+            // 验证码错误（-21669）等留在 2FA 流程内重试；其余错误也保留挑战上下文。
+            twoFactorError = error.localizedDescription
         }
     }
 
     func requestSMS(phoneID: Int) async {
         do {
             try await client.requestSMS(to: phoneID)
+            twoFactorError = nil
         } catch {
-            state = .failed(error.localizedDescription)
+            twoFactorError = error.localizedDescription
         }
     }
 
     func submitSMSCode(_ code: String, phoneID: Int) async {
         do {
             let completion = try await client.submitSMSCode(code, phoneID: phoneID)
+            twoFactorError = nil
             loginGuard.recordSuccess()
             finishLogin(token: completion.token, password: completion.password)
         } catch {
-            state = .failed(error.localizedDescription)
+            twoFactorError = error.localizedDescription
         }
     }
 
     func cancelTwoFactor() {
+        twoFactorError = nil
         Task { await client.reset() }
         state = token != nil ? .authenticated : .idle
     }

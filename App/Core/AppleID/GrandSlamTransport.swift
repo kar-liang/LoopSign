@@ -5,7 +5,12 @@ struct AnisetteClientInfo: Codable, Equatable, Sendable {
     var clientInfo: String
     var userAgent: String
 
-    /// 客户端类型粗分：windows / android / macos / other。macos 类型的远程 anisette 已被 Apple 拒绝。
+    enum CodingKeys: String, CodingKey {
+        case clientInfo = "client_info"
+        case userAgent = "user_agent"
+    }
+
+    /// 客户端类型粗分：windows / android / macos / other（仅用于日志与诊断）。
     var kind: String {
         let lower = clientInfo.lowercased()
         if lower.contains("windows") { return "windows" }
@@ -14,7 +19,10 @@ struct AnisetteClientInfo: Codable, Equatable, Sendable {
         return "other"
     }
 
-    var isUsableForRemoteLogin: Bool { kind != "macos" }
+    /// v3 是本机独立配给（每安装一个 adi_pb），与被 Apple 拒绝的 v1 共享 macOS 身份不同；
+    /// 主流 v3 服务器（jkcoxson / SideStore）client_info 本身就是 macOS ADI 且在役可用，
+    /// 因此不再按类型拒绝，类型只进日志。若 GSA 真拒绝，登录熔断会兜底暂停。
+    var isUsableForRemoteLogin: Bool { !clientInfo.isEmpty }
 }
 
 /// GrandSlam 传输层：URL bag 拉取与 plist 请求封装（对齐 isideload 的 GrandSlam 客户端）。
@@ -50,6 +58,12 @@ enum GrandSlamTransport {
         return bag["gsService"] ?? fallbackGsServiceURL
     }
 
+    /// 从 URL bag 取某个接口地址（如 trustedDeviceSecondaryAuth / validateCode），取不到用回退地址。
+    static func bagURL(_ key: String, clientInfo: AnisetteClientInfo, fallback: String) async -> String {
+        let bag = await urlBag(clientInfo: clientInfo)
+        return bag[key] ?? fallback
+    }
+
     private static func fetchURLBag(clientInfo: AnisetteClientInfo) async throws -> [String: String] {
         guard let url = URL(string: urlBagURL) else { throw AppleAuthError.network("无效的 URL bag 地址") }
         var request = URLRequest(url: url)
@@ -78,6 +92,7 @@ enum GrandSlamTransport {
     static func plistPost(url: String,
                           body: [String: Any],
                           wrap: Bool,
+                          emptyHeader: Bool = false,
                           clientInfo: AnisetteClientInfo,
                           extraHeaders: [String: String] = [:]) async throws -> [String: Any] {
         guard let endpoint = URL(string: url) else {
@@ -90,7 +105,9 @@ enum GrandSlamTransport {
         for (key, value) in extraHeaders where !value.isEmpty {
             request.setValue(value, forHTTPHeaderField: key)
         }
-        let requestBody: [String: Any] = wrap ? ["Header": ["Version": "1.0.1"], "Request": body] : body
+        // 配给的 midStart/midFinish 按 isideload 参考实现用空 Header；GSA 登录请求用 Version 1.0.1。
+        let header: [String: Any] = emptyHeader ? [:] : ["Version": "1.0.1"]
+        let requestBody: [String: Any] = wrap ? ["Header": header, "Request": body] : body
         request.httpBody = try PropertyListSerialization.data(fromPropertyList: requestBody, format: .xml, options: 0)
 
         let (data, response) = try await send(request)

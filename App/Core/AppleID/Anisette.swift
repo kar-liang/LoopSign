@@ -77,7 +77,7 @@ final class AnisetteVault {
         if !configured.isEmpty {
             list.append(Self.normalizedServer(configured))
         }
-        for fallback in [LoopbackConstants.defaultAnisetteServer, LoopbackConstants.fallbackAnisetteServer] {
+        for fallback in [LoopbackConstants.defaultAnisetteServer, LoopbackConstants.fallbackAnisetteServer, LoopbackConstants.extraAnisetteServer] {
             let normalized = Self.normalizedServer(fallback)
             if !list.contains(normalized) { list.append(normalized) }
         }
@@ -180,7 +180,11 @@ final class AnisetteVault {
             }
         }
         if let message = box.message {
-            lastError = message
+            // AuthKit 在侧载包上必然失败，只记日志；lastError 保留 v3 的真实失败原因，避免掩盖主路径错误。
+            AppLog.warn("anisette", message)
+            if lastError == nil {
+                lastError = message
+            }
         }
         return headers
     }
