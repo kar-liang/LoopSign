@@ -86,6 +86,7 @@ enum GrandSlamTransport {
     static func plistPost(url: String,
                           body: [String: Any],
                           wrap: Bool,
+                          emptyHeader: Bool = false,
                           clientInfo: AnisetteClientInfo,
                           extraHeaders: [String: String] = [:]) async throws -> [String: Any] {
         guard let endpoint = URL(string: url) else {
@@ -98,7 +99,9 @@ enum GrandSlamTransport {
         for (key, value) in extraHeaders where !value.isEmpty {
             request.setValue(value, forHTTPHeaderField: key)
         }
-        let requestBody: [String: Any] = wrap ? ["Header": ["Version": "1.0.1"], "Request": body] : body
+        // 配给的 midStart/midFinish 按 isideload 参考实现用空 Header；GSA 登录请求用 Version 1.0.1。
+        let header: [String: Any] = emptyHeader ? [:] : ["Version": "1.0.1"]
+        let requestBody: [String: Any] = wrap ? ["Header": header, "Request": body] : body
         request.httpBody = try PropertyListSerialization.data(fromPropertyList: requestBody, format: .xml, options: 0)
 
         let (data, response) = try await send(request)
