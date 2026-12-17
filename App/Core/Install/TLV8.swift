@@ -4,8 +4,11 @@ import Foundation
 /// 每项 Type(1B) + Length(1B) + Data；值超过 255 字节拆成多个同 Type 项，解码拼接。
 enum TLV8 {
     enum Tag: UInt8 {
+        case method = 0x00
         case identifier = 0x01
+        case salt = 0x02
         case publicKey = 0x03
+        case proof = 0x04
         case encryptedData = 0x05
         case state = 0x06
         case error = 0x07

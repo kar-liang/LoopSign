@@ -105,6 +105,40 @@ struct RPPairingEnvelope {
         ["event": ["_0": ["pairVerifyFailed": [String: Any]()]]]
     }
 
+
+    /// pair-setup 载荷：kind=setupManualPairing，携带 sendingHost（设置里显示的配对主机名）。
+    static func setupPairingDataPayload(tlv: Data, sendingHost: String, startNewSession: Bool) -> [String: Any] {
+        ["event": ["_0": ["pairingData": ["_0": [
+            "data": tlv.base64EncodedString(),
+            "kind": "setupManualPairing",
+            "sendingHost": sendingHost,
+            "startNewSession": startNewSession
+        ]]]]]
+    }
+
+    /// pair-setup 首个响应事件分类：设备拒绝 / 等待用户同意（tvOS 路径）/ 直接带 pairingData。
+    enum SetupConsent {
+        case awaitingUserConsent
+        case pairingData(Data)
+    }
+
+    static func extractSetupConsent(from payload: [String: Any]) throws -> SetupConsent {
+        guard let event = payload["event"] as? [String: Any],
+              let event0 = event["_0"] as? [String: Any] else { throw EnvelopeError.missingPayload }
+        if let rejected = event0["pairingRejectedWithError"] as? [String: Any] {
+            let detail = ((rejected["wrappedError"] as? [String: Any])?["userInfo"] as? [String: Any])?["NSLocalizedDescription"] as? String
+            throw RPPairingRejectedError(detail: detail ?? "设备拒绝配对")
+        }
+        if event0["awaitingUserConsent"] != nil {
+            return .awaitingUserConsent
+        }
+        guard let pairingData = event0["pairingData"] as? [String: Any],
+              let inner = pairingData["_0"] as? [String: Any],
+              let base64 = inner["data"] as? String,
+              let tlv = Data(base64Encoded: base64) else { throw EnvelopeError.missingPayload }
+        return .pairingData(tlv)
+    }
+
     /// 从明文载荷取 pairingData 的 TLV8；pairingRejectedWithError 时抛错详情。
     static func extractPairingData(from payload: [String: Any]) throws -> Data {
         guard let event = payload["event"] as? [String: Any],
