@@ -49,6 +49,41 @@ final class PairVerifyCryptoTests: XCTestCase {
         XCTAssertEqual(TLV8.value(items, tag: .encryptedData), data("b2cd10ce288ae6a488f5e8335b7987a69f662802af6379f70e27a44a5a226e7bd439bb5feab7622d94eb774bf74b06c6d596c3f60b4fdf3f6735079bf9bc04c869b40f0de712a117716da78a33dd7d95a8167295c97ab579034cf3f5dbfe30d886359c642082ba2b"))
     }
 
+
+    func testSignatureMatchesVector() throws {
+        let key = try Curve25519.Signing.PrivateKey(rawRepresentation: data("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+        XCTAssertEqual(key.publicKey.rawRepresentation, data("03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"))
+        let material = RpPairingMaterial(
+            privateKey: data("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"),
+            publicKey: data("03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"),
+            identifier: "test-identifier-0001",
+            altIRK: nil)
+        let signature = try material.sign(data("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a746573742d6964656e7469666965722d30303031145a0f9fa984e623b672bc3a69c116c8dfbcb56559e38173bb8ecd37a2bb2641"))
+        XCTAssertEqual(signature, data("244bb2053ac9f9da8c29698cd751da7e6a289134193f61ba3a718bf26d712be44efe1e1cb505be368e03e408310dcf1abeeeb991f42944bb05d768b6d0f8c104"))
+    }
+
+    func testM3DecryptBackMatchesSubTLV() throws {
+        let host = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: data("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"))
+        let material = RpPairingMaterial(
+            privateKey: data("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"),
+            publicKey: data("03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"),
+            identifier: "test-identifier-0001",
+            altIRK: nil)
+        let m3 = try PairVerifyCrypto.buildM3(
+            material: material,
+            hostPublicKey: host.publicKey.rawRepresentation,
+            devicePublicKey: data("145a0f9fa984e623b672bc3a69c116c8dfbcb56559e38173bb8ecd37a2bb2641"),
+            pairVerifyKey: data("2f907fec560e753ccc5df7e845133b676f4762340ebce7faa6993d270be35e57"))
+        let items = try TLV8.decode(m3)
+        let encrypted = try XCTUnwrap(TLV8.value(items, tag: .encryptedData))
+        let plaintext = try PairVerifyCrypto.chachaDecrypt(
+            key: data("2f907fec560e753ccc5df7e845133b676f4762340ebce7faa6993d270be35e57"), nonce: PairVerifyCrypto.pvNonce("PV-Msg03"), ciphertext: encrypted)
+        XCTAssertEqual(plaintext, data("0114746573742d6964656e7469666965722d303030310a40244bb2053ac9f9da8c29698cd751da7e6a289134193f61ba3a718bf26d712be44efe1e1cb505be368e03e408310dcf1abeeeb991f42944bb05d768b6d0f8c104"))
+        let sub = try TLV8.decode(plaintext)
+        XCTAssertEqual(TLV8.value(sub, tag: .identifier), Data("test-identifier-0001".utf8))
+        XCTAssertEqual(TLV8.value(sub, tag: .signature), data("244bb2053ac9f9da8c29698cd751da7e6a289134193f61ba3a718bf26d712be44efe1e1cb505be368e03e408310dcf1abeeeb991f42944bb05d768b6d0f8c104"))
+    }
+
     func testStreamEncryptionVectors() throws {
         let keys = PairVerifyCrypto.mainKeys(sharedSecret: data("f073b5c8b24fedbb2a896a5f83486bafe0ab0cb27faab4fceb45cb89b24c8720"))
         let request = try PairVerifyCrypto.encryptStream(

@@ -16,6 +16,7 @@ final class DeviceSimulatorStream: ByteStream {
     private var writeBuffer = Data()
     private var deviceSequence = 0
     private(set) var sawPairVerifyFailed = false
+    private(set) var trace: [String] = []
     private(set) var sawCreateListenerKey: String?
 
     // 设备侧状态
@@ -83,6 +84,7 @@ final class DeviceSimulatorStream: ByteStream {
     }
 
     private func handle(_ envelope: [String: Any]) throws {
+        trace.append("frame: \(envelope.keys.sorted())")
         if let ciphertext = RPPairingEnvelope.encryptedCiphertext(from: envelope) {
             try handleEncrypted(ciphertext)
             return
@@ -262,14 +264,33 @@ final class DeviceSimulatorStream: ByteStream {
     }
 }
 
+
+/// 给异步流程加超时：超时抛错并带模拟器轨迹，避免挂起吞掉失败原因。
+func withTimeout<T>(_ seconds: Double, trace: @escaping () -> String, _ operation: @escaping () async throws -> T) async throws -> T {
+    try await withThrowingTaskGroup(of: T.self) { group in
+        group.addTask { try await operation() }
+        group.addTask {
+            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            throw NSError(domain: "TestTimeout", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "超时 \(seconds)s；模拟器轨迹：\(trace())",
+            ])
+        }
+        let result = try await group.next()!
+        group.cancelAll()
+        return result
+    }
+}
+
 final class RPPairingClientTests: XCTestCase {
     func testPairVerifyAndCreateListener() async throws {
         let simulator = DeviceSimulatorStream(mode: .pairVerify)
         let client = RPPairingClient(stream: simulator)
-        try await client.handshake()
-        let material = RpPairingMaterial.generate(sendingHost: "LoopSign")
-        try await client.pairVerify(material: material)
-        let port = try await client.createListener()
+        let port = try await withTimeout(15, trace: { simulator.trace.joined(separator: " | ") }) {
+            try await client.handshake()
+            let material = RpPairingMaterial.generate(sendingHost: "LoopSign")
+            try await client.pairVerify(material: material)
+            return try await client.createListener()
+        }
         XCTAssertEqual(port, 54321)
         XCTAssertNotNil(simulator.sawCreateListenerKey)
         XCTAssertEqual(Data(base64Encoded: simulator.sawCreateListenerKey ?? ""), client.encryptionKey)
@@ -291,8 +312,10 @@ final class RPPairingClientTests: XCTestCase {
     func testPairSetupThenCreateListener() async throws {
         let simulator = DeviceSimulatorStream(mode: .pairSetup)
         let client = RPPairingClient(stream: simulator)
-        try await client.handshake()
-        let material = try await client.pairSetup { "123456" }
+        let material = try await withTimeout(15, trace: { simulator.trace.joined(separator: " | ") }) {
+            try await client.handshake()
+            return try await client.pairSetup { "123456" }
+        }
         XCTAssertEqual(material.identifier, RpPairingMaterial.uuidV3DNS(name: "LoopSign"))
         XCTAssertEqual(material.altIRK, Data((0x00...0x0F).map { UInt8($0) }))
         let port = try await client.createListener()
