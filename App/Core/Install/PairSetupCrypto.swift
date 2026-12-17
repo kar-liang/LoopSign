@@ -126,6 +126,7 @@ enum PairSetupCrypto {
             guard status == errSecSuccess else { throw SetupError.srpFailed }
             var buffer = Data(count: 384)
             var length = 0
+            let capacity = buffer.count
             let pinData = Data(pin.utf8)
             let ok: Int32 = salt.withUnsafeBytes { saltPtr in
                 pinData.withUnsafeBytes { pinPtr in
@@ -135,7 +136,7 @@ enum PairSetupCrypto {
                                                saltPtr.bindMemory(to: UInt8.self).baseAddress, salt.count,
                                                pinPtr.bindMemory(to: UInt8.self).baseAddress, pinData.count,
                                                ephPtr.bindMemory(to: UInt8.self).baseAddress, ephemeral.count,
-                                               out.bindMemory(to: UInt8.self).baseAddress, buffer.count, &length)
+                                               out.bindMemory(to: UInt8.self).baseAddress, capacity, &length)
                         }
                     }
                 }

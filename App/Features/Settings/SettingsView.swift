@@ -16,6 +16,7 @@ struct SettingsView: View {
     @State private var isRunningSelfTest = false
     @State private var pairingPin: String?
     @State private var pairableHost = PairableHost()
+    @State private var pairingKeepAlive = PairingKeepAlive()
 
     var body: some View {
         @Bindable var store = store
@@ -268,13 +269,19 @@ struct SettingsView: View {
         isRunningSelfTest = true
         selfTestLines = []
         Task { @MainActor in
-            defer { isRunningSelfTest = false; pairingPin = nil; pairableHost.stop() }
+            defer { isRunningSelfTest = false; pairingPin = nil; pairableHost.stop(); pairingKeepAlive.stop() }
             do {
                 if pairSetup {
+                    pairingKeepAlive.start()
                     selfTestLines.append("广播配对服务，等待系统连入 …")
                     selfTestLines.append("请打开「设置 › 隐私与安全性 › 开发者模式」，点「与 LoopSign 配对」")
+                    selfTestLines.append("配对码会通过通知显示，输回设置即可，不用切回来")
+                    let keepAlive = pairingKeepAlive
                     let material = try await pairableHost.runPairing { pin in
-                        Task { @MainActor in pairingPin = pin }
+                        Task { @MainActor in
+                            pairingPin = pin
+                            keepAlive.notifyPin(pin)
+                        }
                     }
                     try pairing.save(material: material)
                     selfTestLines.append("本机配对成功，材料已保存（identifier \(material.identifier)）")

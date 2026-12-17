@@ -84,7 +84,9 @@ final class PairableHost {
     }
 
     private func acceptConnection() async throws -> ByteStream {
-        let listener = try NWListener(using: .tcp)
+        let parameters = NWParameters.tcp
+        parameters.includePeerToPeer = true
+        let listener = try NWListener(using: parameters)
         self.listener = listener
         listener.service = NWListener.Service(
             name: Self.identifier, type: Self.serviceType, txtRecord: txtRecord())
