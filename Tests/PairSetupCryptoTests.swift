@@ -27,7 +27,32 @@ final class PairSetupCryptoTests: XCTestCase {
     func testBuildM5MatchesVector() throws {
         let m5 = try PairSetupCrypto.buildM5(
             material: material, sessionKey: data("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"), sendingHost: "LoopSign")
-        XCTAssertEqual(m5, data("05ff962f973d185a3265d9db9908a419376d2b61ea9691c454839a5ed153b5122af0fc1c653523fe17ecabc428f26fb771e0e757750b19a7c4b09842f0dc5f2379752a65b0aab092b8286c1a3b46c37ff517dc7d21861baa1dbd020ae64b8f1d1a40e6107f237eb952a222159e001bd15a4844bc512b2d545a11ab1c50c70adbcdbb5ac9cf09233750279ca817c1b1d72c68ade6866ba4e986cec49a837b6316eca8369acc26ab8e11339e1d2a745b7aee9ecd20c760c2a67a4dd90ea7bf217d5129b0253a2cfa13d1511df309bae327237ceeb68663360e49d9b83159194ef85cb06a6ba5bbb176bf57b162734291d9077aac0d46607931a8a3cbe3f397845eea0535eb8ba6ed22d4c1d1e6c0a475d6146e1073eaf76208a1dec378db9b7db60f87fcb9eab7bac380db433a22445685fdc554c9f4c5b7fa060105"))
+        XCTAssertEqual(m5.count, 315)
+        let items = try TLV8.decode(m5)
+        XCTAssertEqual(TLV8.value(items, tag: .state), Data([0x05]))
+        let encrypted = try XCTUnwrap(TLV8.value(items, tag: .encryptedData))
+        let setupKey = HKDF<SHA512>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: sessionKey),
+            salt: Data("Pair-Setup-Encrypt-Salt".utf8),
+            info: Data("Pair-Setup-Encrypt-Info".utf8),
+            outputByteCount: 32)
+        let plaintext = try PairVerifyCrypto.chachaDecrypt(
+            key: setupKey.withUnsafeBytes { Data($0) },
+            nonce: PairVerifyCrypto.pvNonce("PS-Msg05"),
+            ciphertext: encrypted)
+        let sub = try TLV8.decode(plaintext)
+        XCTAssertEqual(TLV8.value(sub, tag: .identifier), Data("test-identifier-0001".utf8))
+        XCTAssertEqual(TLV8.value(sub, tag: .publicKey), data("03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"))
+        XCTAssertEqual(TLV8.value(sub, tag: .info), data("e7496163636f756e74494454746573742d6964656e7469666965722d3030303146616c7449524b80e9e82dc06a49796b566f540019b1c77b466274416464725131313a32323a33333a34343a35353a3636436d616376112233445566456d6f64656c4e636f6d70757465722d6d6f64656c446e616d65484c6f6f705369676e5b72656d6f746570616972696e675f73657269616c5f6e756d6265724c414141414141414141414141"))
+        let signature = try XCTUnwrap(TLV8.value(sub, tag: .signature))
+        let signSalt = HKDF<SHA512>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: sessionKey),
+            salt: Data("Pair-Setup-Controller-Sign-Salt".utf8),
+            info: Data("Pair-Setup-Controller-Sign-Info".utf8),
+            outputByteCount: 32)
+        let signBuffer = signSalt.withUnsafeBytes { Data($0) } + Data("test-identifier-0001".utf8) + data("03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8")
+        let publicKey = try Curve25519.Signing.PublicKey(rawRepresentation: data("03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"))
+        XCTAssertTrue(publicKey.isValidSignature(signature, for: signBuffer))
     }
 
     func testParseM6() throws {
