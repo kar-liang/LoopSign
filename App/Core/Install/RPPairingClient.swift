@@ -107,6 +107,16 @@ final class RPPairingClient {
         var material = RpPairingMaterial.generate(sendingHost: Self.sendingHost)
         AppLog.info("install", "pair-setup 开始：identifier=\(material.identifier)")
 
+        // 设备状态机：attemptPairVerify 握手后须先做一次 pair-verify 预检（新配对必然被拒），
+        // 否则直接 setup 会被关连接（真机实测 2026-12-17；idevice connect 同序）。
+        do {
+            try await pairVerify(material: material)
+            AppLog.info("install", "pair-verify 预检通过（设备已认识此材料），无需 pair-setup")
+            return material
+        } catch ClientError.pairVerifyFailed {
+            AppLog.info("install", "pair-verify 预检被拒（预期），转入 pair-setup")
+        }
+
         try await stream.write(envelope.framePlain(payload: RPPairingEnvelope.setupPairingDataPayload(
             tlv: PairSetupCrypto.buildM1(), sendingHost: Self.sendingHost, startNewSession: true)))
 

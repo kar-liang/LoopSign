@@ -16,6 +16,8 @@ final class DeviceSimulatorStream: ByteStream {
     private var writeBuffer = Data()
     private var deviceSequence = 0
     private(set) var sawPairVerifyFailed = false
+    var rejectFirstVerify = false
+    private var verifyRejectedOnce = false
     private(set) var trace: [String] = []
     private(set) var sawCreateListenerKey: String?
 
@@ -122,6 +124,11 @@ final class DeviceSimulatorStream: ByteStream {
     }
 
     private func handlePairVerify(_ tlv: Data) throws {
+        if rejectFirstVerify, !verifyRejectedOnce {
+            verifyRejectedOnce = true
+            enqueuePairingData(TLV8.encode([(.state, Data([0x02])), (.error, Data([0x01]))]))
+            return
+        }
         let items = try TLV8.decode(tlv)
         let state = TLV8.value(items, tag: .state)?.first
         if state == 0x01 {
