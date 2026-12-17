@@ -58,6 +58,12 @@ enum GrandSlamTransport {
         return bag["gsService"] ?? fallbackGsServiceURL
     }
 
+    /// 从 URL bag 取某个接口地址（如 trustedDeviceSecondaryAuth / validateCode），取不到用回退地址。
+    static func bagURL(_ key: String, clientInfo: AnisetteClientInfo, fallback: String) async -> String {
+        let bag = await urlBag(clientInfo: clientInfo)
+        return bag[key] ?? fallback
+    }
+
     private static func fetchURLBag(clientInfo: AnisetteClientInfo) async throws -> [String: String] {
         guard let url = URL(string: urlBagURL) else { throw AppleAuthError.network("无效的 URL bag 地址") }
         var request = URLRequest(url: url)
