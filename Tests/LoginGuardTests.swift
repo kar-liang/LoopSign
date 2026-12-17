@@ -4,6 +4,16 @@ import XCTest
 /// 登录熔断规则对拍：拒绝 2 次暂停 15 分钟、锁号立即暂停 1 小时、繁忙暂停 10 分钟、
 /// 静默 2FA 暂停只挡静默不挡手动、成功清零、暂停到期后下一次拒绝立即再暂停。
 final class LoginGuardTests: XCTestCase {
+
+    func testTwoFactorRouting() {
+        XCTAssertEqual(GrandSlamClient.twoFactorRoute(au: "trustedDeviceSecondaryAuth", hsc: 0), .device)
+        XCTAssertEqual(GrandSlamClient.twoFactorRoute(au: "secondaryAuth", hsc: 0), .sms)
+        XCTAssertEqual(GrandSlamClient.twoFactorRoute(au: "repair", hsc: 0), .none)
+        XCTAssertEqual(GrandSlamClient.twoFactorRoute(au: nil, hsc: 409), .alreadySent)
+        XCTAssertEqual(GrandSlamClient.twoFactorRoute(au: nil, hsc: 200), .none)
+        XCTAssertEqual(GrandSlamClient.twoFactorRoute(au: "", hsc: 0), .none)
+        XCTAssertEqual(GrandSlamClient.twoFactorRoute(au: "somethingNew", hsc: 0), .device)
+    }
     private let t0 = Date(timeIntervalSince1970: 1_700_000_000)
 
     func testTwoRejectionsPauseFifteenMinutes() {

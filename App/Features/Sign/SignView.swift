@@ -247,7 +247,7 @@ struct SignView: View {
                 }
             }
 
-            if case .failed(let message) = account.state {
+            if let message = account.twoFactorError {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(LSTheme.rose)
