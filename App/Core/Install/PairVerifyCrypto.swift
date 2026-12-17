@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 
 /// Pair-Verify 密码学（对齐 idevice remote_pairing）：
-/// X25519 临时交换 → HKDF-SHA512 派生 encryption_key → Ed25519 签名证明（M3，PV-Msg03 加密）；
+/// X25519 临时交换 → 原始共享秘密作主密钥材料（HKDF 派生值仅用于 M3）→ Ed25519 签名证明（M3，PV-Msg03 加密）；
 /// 配对后控制通道主密钥 ClientEncrypt-main / ServerEncrypt-main，nonce = 序号 u64 LE || 4 字节 0。
 enum PairVerifyCrypto {
     enum CryptoError: LocalizedError, Equatable {
@@ -23,7 +23,9 @@ enum PairVerifyCrypto {
 
     // MARK: - 密钥派生
 
-    static func encryptionKey(sharedSecret: Data) -> Data {
+    /// pair-verify 专用密钥（仅 M3 加密与设备证明解密）。
+    /// 注意：主通道密钥与隧道 PSK 用的是原始共享秘密本身，不是这个派生值（idevice 源码核对，2026-12-17）。
+    static func pairVerifyKey(sharedSecret: Data) -> Data {
         let key = HKDF<SHA512>.deriveKey(inputKeyMaterial: SymmetricKey(data: sharedSecret),
                                          salt: Data("Pair-Verify-Encrypt-Salt".utf8),
                                          info: Data("Pair-Verify-Encrypt-Info".utf8),
@@ -31,9 +33,10 @@ enum PairVerifyCrypto {
         return key.withUnsafeBytes { Data($0) }
     }
 
-    static func mainKeys(encryptionKey: Data) -> (client: Data, server: Data) {
+    /// 主通道双向密钥：从原始共享秘密派生（salt 为空）。
+    static func mainKeys(sharedSecret: Data) -> (client: Data, server: Data) {
         func derive(_ info: String) -> Data {
-            let key = HKDF<SHA512>.deriveKey(inputKeyMaterial: SymmetricKey(data: encryptionKey),
+            let key = HKDF<SHA512>.deriveKey(inputKeyMaterial: SymmetricKey(data: sharedSecret),
                                              salt: Data(),
                                              info: Data(info.utf8),
                                              outputByteCount: 32)
@@ -78,17 +81,17 @@ enum PairVerifyCrypto {
 
     /// 构造 M3：sign_buffer = hostPub || identifier || devicePub，Ed25519 签名；
     /// 子 TLV8(Identifier, Signature) 以 PV-Msg03 nonce 加密；外层 State=3 + EncryptedData。
-    static func buildM3(material: RpPairingMaterial, hostPublicKey: Data, devicePublicKey: Data, encryptionKey: Data) throws -> Data {
+    static func buildM3(material: RpPairingMaterial, hostPublicKey: Data, devicePublicKey: Data, pairVerifyKey: Data) throws -> Data {
         let signBuffer = hostPublicKey + Data(material.identifier.utf8) + devicePublicKey
         let signature = try material.sign(signBuffer)
         let subTLV = TLV8.encode([(.identifier, Data(material.identifier.utf8)), (.signature, signature)])
-        let ciphertext = try chachaEncrypt(key: encryptionKey, nonce: pvNonce("PV-Msg03"), plaintext: subTLV)
+        let ciphertext = try chachaEncrypt(key: pairVerifyKey, nonce: pvNonce("PV-Msg03"), plaintext: subTLV)
         return TLV8.encode([(.state, Data([0x03])), (.encryptedData, ciphertext)])
     }
 
     /// 诊断用：尝试解密设备证明（PV-Msg02）。失败返回 nil，不作通过门槛。
-    static func decryptDeviceProof(encryptedData: Data, encryptionKey: Data) -> (identifier: String, signature: Data)? {
-        guard let plaintext = try? chachaDecrypt(key: encryptionKey, nonce: pvNonce("PV-Msg02"), ciphertext: encryptedData),
+    static func decryptDeviceProof(encryptedData: Data, pairVerifyKey: Data) -> (identifier: String, signature: Data)? {
+        guard let plaintext = try? chachaDecrypt(key: pairVerifyKey, nonce: pvNonce("PV-Msg02"), ciphertext: encryptedData),
               let items = try? TLV8.decode(plaintext),
               let identifierData = TLV8.value(items, tag: .identifier),
               let signature = TLV8.value(items, tag: .signature) else { return nil }
