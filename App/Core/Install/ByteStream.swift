@@ -77,8 +77,10 @@ final class NWByteStream: ByteStream, @unchecked Sendable {
             }
             connection.start(queue: queue)
             queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
-                gate.resume(continuation, with: .failure(ByteStreamError.timeout))
-                self?.close()
+                // 只在连接尚未就绪时才按超时处理；已就绪的连接不能被启动超时误关。
+                if gate.resume(continuation, with: .failure(ByteStreamError.timeout)) {
+                    self?.close()
+                }
             }
         }
     }
@@ -201,11 +203,13 @@ final class ResumeGate: @unchecked Sendable {
     private let lock = NSLock()
     private var resumed = false
 
-    func resume<T>(_ continuation: CheckedContinuation<T, Error>, with result: Result<T, Error>) {
+    @discardableResult
+    func resume<T>(_ continuation: CheckedContinuation<T, Error>, with result: Result<T, Error>) -> Bool {
         lock.lock()
         let shouldResume = !resumed
         resumed = true
         lock.unlock()
         if shouldResume { continuation.resume(with: result) }
+        return shouldResume
     }
 }

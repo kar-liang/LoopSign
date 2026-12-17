@@ -120,6 +120,15 @@ enum PairSetupCrypto {
         }
 
         func begin(salt: Data, pin: String) throws -> Data {
+            // 设备要求 B 恰好 384 字节（对齐 idevice responder）：不足就换临时私钥重试。
+            for _ in 0..<64 {
+                let publicKeyB = try beginOnce(salt: salt, pin: pin)
+                if publicKeyB.count == 384 { return publicKeyB }
+            }
+            throw SetupError.srpFailed
+        }
+
+        private func beginOnce(salt: Data, pin: String) throws -> Data {
             guard let context else { throw SetupError.srpUnavailable }
             var ephemeral = Data(count: 32)
             let status = ephemeral.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
