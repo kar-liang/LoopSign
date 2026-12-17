@@ -59,11 +59,15 @@ final class DeviceSimulatorStream: ByteStream {
     // MARK: - 帧处理
 
     private func extractFrame() -> [String: Any]? {
+        // Data.removeFirst 会推进 startIndex：下标必须相对 startIndex 取，消费后重定基，
+        // 否则第二帧起 writeBuffer[9] 越界崩溃（CI #43 实测）。
+        let base = writeBuffer.startIndex
         guard writeBuffer.count >= 11 else { return nil }
-        let length = Int(writeBuffer[9]) << 8 | Int(writeBuffer[10])
+        let length = Int(writeBuffer[base + 9]) << 8 | Int(writeBuffer[base + 10])
         guard writeBuffer.count >= 11 + length else { return nil }
-        let json = Data(writeBuffer[11..<(11 + length)])
+        let json = Data(writeBuffer[(base + 11)..<(base + 11 + length)])
         writeBuffer.removeFirst(11 + length)
+        writeBuffer = Data(writeBuffer)
         return try? JSONSerialization.jsonObject(with: json) as? [String: Any]
     }
 
