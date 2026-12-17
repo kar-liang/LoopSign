@@ -52,11 +52,11 @@ final class PairVerifyCryptoTests: XCTestCase {
     func testStreamEncryptionVectors() throws {
         let keys = PairVerifyCrypto.mainKeys(sharedSecret: data("f073b5c8b24fedbb2a896a5f83486bafe0ab0cb27faab4fceb45cb89b24c8720"))
         let request = try PairVerifyCrypto.encryptStream(
-            plaintext: Data("{"request":{"_0":{"createListener":{"key":"AAAA","transportProtocolType":"tcp"}}}}".utf8), key: keys.client, sequence: 0)
+            plaintext: data("7b2272657175657374223a7b225f30223a7b226372656174654c697374656e6572223a7b226b6579223a2241414141222c227472616e73706f727450726f746f636f6c54797065223a22746370227d7d7d7d"), key: keys.client, sequence: 0)
         XCTAssertEqual(request, data("6006ac7ac84553b6e229eae06165cc67909281c1852b776902ed7ab3cbac5e170544d4619e501a753b546a9aeddfffaf3c76cec0b746a3dd7247d211f1d0a9cf32b226486bc1fe059f444c456a0c3a2676637f3658418fef539c11d86420d964b392"))
         let response = try PairVerifyCrypto.decryptStream(
             ciphertext: data("31e55f0efec07dc99dfd8f8a9e1a40de125bf30310b4dcb55dd745ff6a5f9c65c5c3dfe526a8807984850a9ffdd5dbd29085adf0037978a51936b9ff309c81f04a42cbb2b8"), key: keys.server, sequence: 0)
-        XCTAssertEqual(String(data: response, encoding: .utf8), "{"response":{"_1":{"createListener":{"port":49153}}}}")
+        XCTAssertEqual(response, data("7b22726573706f6e7365223a7b225f31223a7b226372656174654c697374656e6572223a7b22706f7274223a34393135337d7d7d7d"))
     }
 
     func testParseM2Errors() throws {
