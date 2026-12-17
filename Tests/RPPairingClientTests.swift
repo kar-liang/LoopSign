@@ -322,6 +322,7 @@ final class RPPairingClientTests: XCTestCase {
 
     func testPairSetupThenCreateListener() async throws {
         let simulator = DeviceSimulatorStream(mode: .pairSetup)
+        simulator.rejectFirstVerify = true
         let client = RPPairingClient(stream: simulator)
         let material = try await withTimeout(15, trace: { simulator.trace.joined(separator: " | ") }) {
             try await client.handshake()
@@ -335,6 +336,7 @@ final class RPPairingClientTests: XCTestCase {
 
     func testPairSetupWrongPinFails() async throws {
         let simulator = DeviceSimulatorStream(mode: .pairSetup)
+        simulator.rejectFirstVerify = true
         let client = RPPairingClient(stream: simulator)
         try await client.handshake()
         do {
