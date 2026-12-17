@@ -5,7 +5,12 @@ struct AnisetteClientInfo: Codable, Equatable, Sendable {
     var clientInfo: String
     var userAgent: String
 
-    /// 客户端类型粗分：windows / android / macos / other。macos 类型的远程 anisette 已被 Apple 拒绝。
+    enum CodingKeys: String, CodingKey {
+        case clientInfo = "client_info"
+        case userAgent = "user_agent"
+    }
+
+    /// 客户端类型粗分：windows / android / macos / other（仅用于日志与诊断）。
     var kind: String {
         let lower = clientInfo.lowercased()
         if lower.contains("windows") { return "windows" }
@@ -14,7 +19,10 @@ struct AnisetteClientInfo: Codable, Equatable, Sendable {
         return "other"
     }
 
-    var isUsableForRemoteLogin: Bool { kind != "macos" }
+    /// v3 是本机独立配给（每安装一个 adi_pb），与被 Apple 拒绝的 v1 共享 macOS 身份不同；
+    /// 主流 v3 服务器（jkcoxson / SideStore）client_info 本身就是 macOS ADI 且在役可用，
+    /// 因此不再按类型拒绝，类型只进日志。若 GSA 真拒绝，登录熔断会兜底暂停。
+    var isUsableForRemoteLogin: Bool { !clientInfo.isEmpty }
 }
 
 /// GrandSlam 传输层：URL bag 拉取与 plist 请求封装（对齐 isideload 的 GrandSlam 客户端）。
