@@ -239,7 +239,7 @@ actor GrandSlamClient {
             var trustedCount = statusBlock.int("trustedDeviceCount", default: 0)
             if route == .sms {
                 trustedCount = 0
-                if phones.isEmpty { phones = [TrustedPhoneNumber(id: 1, number: "受信任手机号")] }
+                if phones.isEmpty { phones = [TrustedPhoneNumber(id: 1, number: "受信任手机号", pushMode: nil)] }
             } else if trustedCount == 0 && phones.isEmpty {
                 trustedCount = 1
             }
@@ -467,6 +467,54 @@ actor GrandSlamClient {
 
     func reset() {
         pending = nil
+    }
+
+    // MARK: - SRP
+
+    private func makeSRPProof(context: UnsafeMutableRawPointer,
+                              appleID: String,
+                              password: String,
+                              protocolName: String,
+                              salt: Data,
+                              iterations: Int,
+                              serverB: Data) throws -> Data {
+        guard iterations > 0, iterations <= 1_000_000 else {
+            throw AppleAuthError.protocolError("GrandSlam 返回无效的 SRP 迭代次数。")
+        }
+        let usernameData = Data(appleID.utf8)
+        let passwordData = Data(password.utf8)
+        let protocolData = Data(protocolName.utf8)
+        var m1 = [UInt8](repeating: 0, count: 32)
+        let result = usernameData.withUnsafeBytes { username in
+            passwordData.withUnsafeBytes { passwordBytes in
+                protocolData.withUnsafeBytes { protocolBytes in
+                    salt.withUnsafeBytes { saltBytes in
+                        serverB.withUnsafeBytes { serverBytes in
+                            m1.withUnsafeMutableBufferPointer { proof in
+                                ls_srp_process_challenge(context,
+                                                        username.bindMemory(to: UInt8.self).baseAddress,
+                                                        username.count,
+                                                        passwordBytes.bindMemory(to: UInt8.self).baseAddress,
+                                                        passwordBytes.count,
+                                                        protocolBytes.bindMemory(to: UInt8.self).baseAddress,
+                                                        protocolBytes.count,
+                                                        saltBytes.bindMemory(to: UInt8.self).baseAddress,
+                                                        saltBytes.count,
+                                                        Int32(iterations),
+                                                        serverBytes.bindMemory(to: UInt8.self).baseAddress,
+                                                        serverBytes.count,
+                                                        proof.baseAddress,
+                                                        proof.count)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        guard result == 1 else {
+            throw AppleAuthError.protocolError("GrandSlam SRP 挑战参数无效或 proof 计算失败。")
+        }
+        return Data(m1)
     }
 
     // MARK: - CPD
