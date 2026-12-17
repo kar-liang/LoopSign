@@ -78,6 +78,19 @@ final class PairingStore {
         lastError = nil
     }
 
+
+    /// 保存本机配对生成的材料（pair-setup 成功后调用），与导入走同一存储与校验。
+    func save(material: RpPairingMaterial) throws {
+        let data = try material.plistData()
+        let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] ?? [:]
+        let described = Self.describe(plist: plist, importedAt: Date(), fileName: LoopbackConstants.pairingFileName)
+        guard described.kind == .remote else { throw PairingError.material("生成的配对材料未通过严格校验") }
+        try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        info = described
+        lastError = nil
+        AppLog.info("install", "本机配对材料已保存：identifier=\(material.identifier)")
+    }
+
     func remove() {
         try? FileManager.default.removeItem(at: fileURL)
         info = nil

@@ -78,6 +78,44 @@ struct RpPairingMaterial: Equatable {
     }
 
     /// Ed25519 签名（pair-verify M3 证明）。
+
+    /// 生成新的配对材料：随机 Ed25519 密钥对 + identifier = UUIDv3(DNS, sendingHost)（idevice 规范）。
+    static func generate(sendingHost: String) -> RpPairingMaterial {
+        let key = Curve25519.Signing.PrivateKey()
+        return RpPairingMaterial(
+            privateKey: key.rawRepresentation,
+            publicKey: key.publicKey.rawRepresentation,
+            identifier: uuidV3DNS(name: sendingHost),
+            altIRK: nil)
+    }
+
+    /// 序列化为 RP 配对文件 plist（XML）：public_key / private_key / identifier / alt_irk。
+    func plistData() throws -> Data {
+        var dict: [String: Any] = [
+            "public_key": publicKey,
+            "private_key": privateKey,
+            "identifier": identifier,
+        ]
+        if let altIRK { dict["alt_irk"] = altIRK }
+        return try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
+    }
+
+    static func uuidV3DNS(name: String) -> String {
+        // DNS 命名空间 6ba7b810-9dad-11d1-80b4-00c04fd430c8
+        let namespace: [UInt8] = [0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1,
+                                  0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8]
+        var md5 = Insecure.MD5()
+        md5.update(data: Data(namespace))
+        md5.update(data: Data(name.utf8))
+        var bytes = [UInt8](md5.finalize())
+        bytes[6] = (bytes[6] & 0x0F) | 0x30
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        let hex = bytes.map { String(format: "%02x", $0) }.joined()
+        let groups = [hex.prefix(8), hex.dropFirst(8).prefix(4), hex.dropFirst(12).prefix(4),
+                      hex.dropFirst(16).prefix(4), hex.dropFirst(20).prefix(12)]
+        return groups.joined(separator: "-")
+    }
+
     func sign(_ data: Data) throws -> Data {
         try Curve25519.Signing.PrivateKey(rawRepresentation: privateKey).signature(for: data)
     }
