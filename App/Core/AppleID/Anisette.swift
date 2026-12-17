@@ -77,7 +77,7 @@ final class AnisetteVault {
         if !configured.isEmpty {
             list.append(Self.normalizedServer(configured))
         }
-        for fallback in [LoopbackConstants.defaultAnisetteServer, LoopbackConstants.fallbackAnisetteServer] {
+        for fallback in [LoopbackConstants.defaultAnisetteServer, LoopbackConstants.fallbackAnisetteServer, LoopbackConstants.extraAnisetteServer] {
             let normalized = Self.normalizedServer(fallback)
             if !list.contains(normalized) { list.append(normalized) }
         }

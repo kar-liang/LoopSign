@@ -87,7 +87,7 @@ struct SettingsView: View {
 
     private func anisetteSection(store: AppStore) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            GlassSectionHeader(title: "Anisette", subtitle: "Apple 登录风控数据；远程 v3 本机配给（Windows ADI）")
+            GlassSectionHeader(title: "Anisette", subtitle: "Apple 登录风控数据；远程 v3 本机配给")
 
             TextField("https://ani.jkcoxson.com",
                       text: Binding(get: { store.settings.anisetteServerURL }, set: { store.settings.anisetteServerURL = $0 }))
