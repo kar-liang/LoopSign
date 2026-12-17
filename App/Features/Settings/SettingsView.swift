@@ -14,9 +14,8 @@ struct SettingsView: View {
     @State private var isTestingAnisette = false
     @State private var selfTestLines: [String] = []
     @State private var isRunningSelfTest = false
-    @State private var showPinEntry = false
-    @State private var pinInput = ""
-    @State private var pinBox = PinContinuationBox()
+    @State private var pairingPin: String?
+    @State private var pairableHost = PairableHost()
 
     var body: some View {
         @Bindable var store = store
@@ -230,20 +229,14 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(Color.lsSecondaryText)
 
-            if showPinEntry {
+            if let pairingPin {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("打开「设置 › 隐私与安全性 › 开发者模式」，点「与 LoopSign 配对」，把显示的配对码输到这里：")
+                    Text("打开「设置 › 隐私与安全性 › 开发者模式」，点「与 LoopSign 配对」，输入下面这个配对码：")
                         .font(.caption)
                         .foregroundStyle(Color.lsSecondaryText)
-                    HStack {
-                        TextField("6 位配对码", text: $pinInput)
-                            .keyboardType(.numberPad)
-                            .textFieldStyle(.roundedBorder)
-                        GlassProminentButton(title: "继续", systemImage: "checkmark", tint: LSTheme.indigo) {
-                            pinBox.resume(returning: pinInput)
-                            showPinEntry = false
-                        }
-                    }
+                    Text(pairingPin)
+                        .font(.system(size: 40, weight: .bold, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .center)
                 }
             }
 
@@ -275,21 +268,29 @@ struct SettingsView: View {
         isRunningSelfTest = true
         selfTestLines = []
         Task { @MainActor in
-            defer { isRunningSelfTest = false; showPinEntry = false }
+            defer { isRunningSelfTest = false; pairingPin = nil; pairableHost.stop() }
             do {
+                if pairSetup {
+                    selfTestLines.append("广播配对服务，等待系统连入 …")
+                    selfTestLines.append("请打开「设置 › 隐私与安全性 › 开发者模式」，点「与 LoopSign 配对」")
+                    let material = try await pairableHost.runPairing { pin in
+                        Task { @MainActor in pairingPin = pin }
+                    }
+                    try pairing.save(material: material)
+                    selfTestLines.append("本机配对成功，材料已保存（identifier \(material.identifier)）")
+                }
+
                 selfTestLines.append("连接 \(LoopbackConstants.gateway):\(LoopbackConstants.rsdPort) …")
                 let client = try await RPPairingClient.connect()
                 defer { client.close() }
                 selfTestLines.append("握手成功")
 
                 if pairSetup {
-                    selfTestLines.append("发起本机配对，请到设置里查看配对码 …")
-                    let material = try await client.pairSetup {
-                        await MainActor.run { showPinEntry = true; pinInput = "" }
-                        return try await pinBox.wait()
+                    guard let material = pairing.material else {
+                        throw PairingError.material("配对材料保存后读取失败")
                     }
-                    try pairing.save(material: material)
-                    selfTestLines.append("本机配对成功，材料已保存（identifier \(material.identifier)）")
+                    try await client.pairVerify(material: material)
+                    selfTestLines.append("pair-verify 成功")
                 } else {
                     guard let material = pairing.material else {
                         throw PairingError.material("没有可用的 RP 配对材料")

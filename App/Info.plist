@@ -42,7 +42,11 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>回环签通过外部回环隧道（10.7.0.1）访问本机设备服务，完成签名安装与自动续签。</string>
+	<string>回环签通过外部回环隧道（10.7.0.1）访问本机设备服务，并广播配对服务供系统设置发起本机配对，完成签名安装与自动续签。</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_remotepairing-pairable-host._tcp</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>processing</string>

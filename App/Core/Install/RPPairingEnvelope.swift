@@ -24,10 +24,10 @@ struct RPPairingEnvelope {
 
     static let magic = Data("RPPairing".utf8)
 
-    mutating func framePlain(payload: [String: Any]) throws -> Data {
+    mutating func framePlain(payload: [String: Any], originatedBy: String = "host") throws -> Data {
         let envelope: [String: Any] = [
             "message": ["plain": ["_0": payload]],
-            "originatedBy": "host",
+            "originatedBy": originatedBy,
             "sequenceNumber": sequenceNumber
         ]
         sequenceNumber += 1

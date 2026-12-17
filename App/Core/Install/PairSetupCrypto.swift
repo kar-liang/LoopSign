@@ -106,6 +106,165 @@ enum PairSetupCrypto {
         }
     }
 
+    /// SRP-3072 服务器侧（设备发起配对的 responder 角色用）：begin 生成 B，verify 校验客户端证明。
+    final class SRPServerSession {
+        private var context: UnsafeMutableRawPointer?
+
+        init?() {
+            context = ls_ps_server_create()
+            if context == nil { return nil }
+        }
+
+        deinit {
+            if let context { ls_ps_server_destroy(context) }
+        }
+
+        func begin(salt: Data, pin: String) throws -> Data {
+            guard let context else { throw SetupError.srpUnavailable }
+            var ephemeral = Data(count: 32)
+            let status = ephemeral.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
+            guard status == errSecSuccess else { throw SetupError.srpFailed }
+            var buffer = Data(count: 384)
+            var length = 0
+            let pinData = Data(pin.utf8)
+            let ok: Int32 = salt.withUnsafeBytes { saltPtr in
+                pinData.withUnsafeBytes { pinPtr in
+                    ephemeral.withUnsafeBytes { ephPtr in
+                        buffer.withUnsafeMutableBytes { out in
+                            ls_ps_server_begin(context,
+                                               saltPtr.bindMemory(to: UInt8.self).baseAddress, salt.count,
+                                               pinPtr.bindMemory(to: UInt8.self).baseAddress, pinData.count,
+                                               ephPtr.bindMemory(to: UInt8.self).baseAddress, ephemeral.count,
+                                               out.bindMemory(to: UInt8.self).baseAddress, buffer.count, &length)
+                        }
+                    }
+                }
+            }
+            guard ok == 1, length > 0 else { throw SetupError.srpFailed }
+            return buffer.prefix(length)
+        }
+
+        /// 校验客户端证明 M1；通过返回 (M2, 会话密钥 K)，失败抛 serverProofMismatch。
+        func verify(publicKeyA: Data, proof: Data) throws -> (proof: Data, key: Data) {
+            guard let context else { throw SetupError.srpUnavailable }
+            var m2 = Data(count: 64)
+            var key = Data(count: 64)
+            let ok: Int32 = publicKeyA.withUnsafeBytes { aPtr in
+                proof.withUnsafeBytes { proofPtr in
+                    m2.withUnsafeMutableBytes { m2Out in
+                        key.withUnsafeMutableBytes { keyOut in
+                            ls_ps_server_verify(context,
+                                                aPtr.bindMemory(to: UInt8.self).baseAddress, publicKeyA.count,
+                                                proofPtr.bindMemory(to: UInt8.self).baseAddress, proof.count,
+                                                m2Out.bindMemory(to: UInt8.self).baseAddress,
+                                                keyOut.bindMemory(to: UInt8.self).baseAddress)
+                        }
+                    }
+                }
+            }
+            guard ok == 1 else { throw SetupError.serverProofMismatch }
+            return (m2, key)
+        }
+    }
+
+    // MARK: - Responder（设备发起配对）报文
+
+    static func buildResponderM2(salt: Data, publicKeyB: Data) -> Data {
+        TLV8.encode([(.state, Data([0x02])), (.salt, salt), (.publicKey, publicKeyB)])
+    }
+
+    static func parseResponderM3(_ tlv: Data) throws -> (publicKeyA: Data, proof: Data) {
+        let items: [(TLV8.Tag, Data)]
+        do {
+            items = try TLV8.decode(tlv)
+        } catch {
+            throw SetupError.malformedTLV8
+        }
+        if TLV8.contains(items, tag: .error) { throw SetupError.deviceError }
+        guard TLV8.value(items, tag: .state)?.first == 0x03,
+              let publicKeyA = TLV8.value(items, tag: .publicKey), !publicKeyA.isEmpty,
+              let proof = TLV8.value(items, tag: .proof), !proof.isEmpty else {
+            throw SetupError.missingSaltOrPublicKey
+        }
+        return (publicKeyA, proof)
+    }
+
+    static func buildResponderM4(proof: Data) -> Data {
+        TLV8.encode([(.state, Data([0x04])), (.proof, proof)])
+    }
+
+    static func buildResponderM4Error() -> Data {
+        TLV8.encode([(.state, Data([0x04])), (.error, Data([0x02]))])
+    }
+
+    /// M5（设备身份）：PS-Msg05 解密后提取设备记录（含 altIRK）。
+    static func parseResponderM5(_ tlv: Data, sessionKey: Data) throws -> PeerRecord {
+        let items: [(TLV8.Tag, Data)]
+        do {
+            items = try TLV8.decode(tlv)
+        } catch {
+            throw SetupError.malformedTLV8
+        }
+        if TLV8.contains(items, tag: .error) { throw SetupError.deviceError }
+        guard TLV8.value(items, tag: .state)?.first == 0x05,
+              let encrypted = TLV8.value(items, tag: .encryptedData), !encrypted.isEmpty else {
+            throw SetupError.missingDeviceRecord
+        }
+        let setupKey = hkdfSHA512(ikm: sessionKey, salt: Data("Pair-Setup-Encrypt-Salt".utf8), info: "Pair-Setup-Encrypt-Info")
+        let plaintext: Data
+        do {
+            plaintext = try PairVerifyCrypto.chachaDecrypt(
+                key: setupKey, nonce: PairVerifyCrypto.pvNonce("PS-Msg05"), ciphertext: encrypted)
+        } catch {
+            throw SetupError.decryptFailed
+        }
+        let recordItems: [(TLV8.Tag, Data)]
+        do {
+            recordItems = try TLV8.decode(plaintext)
+        } catch {
+            throw SetupError.malformedTLV8
+        }
+        var info: [String: Any] = [:]
+        if let infoData = TLV8.value(recordItems, tag: .info),
+           let decoded = try? OPACK.decode(infoData),
+           let dict = decoded as? [String: Any] {
+            info = dict
+        }
+        return PeerRecord(
+            identifier: TLV8.value(recordItems, tag: .identifier).map { String(decoding: $0, as: UTF8.self) },
+            publicKey: TLV8.value(recordItems, tag: .publicKey),
+            altIRK: info["altIRK"] as? Data,
+            info: info)
+    }
+
+    /// M6（本机身份）：Accessory 签名 + OPACK 信息，PS-Msg06 加密；条目序 EncryptedData → State。
+    static func buildResponderM6(material: RpPairingMaterial, sessionKey: Data,
+                                 hostAltIRK: Data, name: String, model: String) throws -> Data {
+        let setupKey = hkdfSHA512(ikm: sessionKey, salt: Data("Pair-Setup-Encrypt-Salt".utf8), info: "Pair-Setup-Encrypt-Info")
+        let accessoryX = hkdfSHA512(ikm: sessionKey, salt: Data("Pair-Setup-Accessory-Sign-Salt".utf8), info: "Pair-Setup-Accessory-Sign-Info")
+        let signBuffer = accessoryX + Data(material.identifier.utf8) + material.publicKey
+        let signature = try material.sign(signBuffer)
+        let info: [String: Any] = [
+            "altIRK": hostAltIRK,
+            "btAddr": "11:22:33:44:55:66",
+            "mac": Data([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]),
+            "remotepairing_serial_number": "AAAAAAAAAAAA",
+            "accountID": material.identifier,
+            "remotepairing_udid": "",
+            "model": model,
+            "name": name,
+        ]
+        let subTLV = TLV8.encode([
+            (.identifier, Data(material.identifier.utf8)),
+            (.publicKey, material.publicKey),
+            (.signature, signature),
+            (.info, OPACK.encode(info)),
+        ])
+        let ciphertext = try PairVerifyCrypto.chachaEncrypt(
+            key: setupKey, nonce: PairVerifyCrypto.pvNonce("PS-Msg06"), plaintext: subTLV)
+        return TLV8.encode([(.encryptedData, ciphertext), (.state, Data([0x06]))])
+    }
+
     // MARK: - 报文构造
 
     static func buildM1() -> Data {

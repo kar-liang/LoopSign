@@ -39,6 +39,13 @@ final class NWByteStream: ByteStream, @unchecked Sendable {
         self.connection = connection
     }
 
+    /// 包装监听器接受的入站连接（设备发起配对用）。
+    static func wrap(connection: NWConnection, timeout: TimeInterval = 10) async throws -> NWByteStream {
+        let stream = NWByteStream(connection: connection)
+        try await stream.start(timeout: timeout)
+        return stream
+    }
+
     static func connect(host: String, port: UInt16, timeout: TimeInterval = 10) async throws -> NWByteStream {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else {
             throw ByteStreamError.io("无效端口 \(port)")
@@ -190,7 +197,7 @@ final class NWByteStream: ByteStream, @unchecked Sendable {
 }
 
 /// 保证 continuation 只 resume 一次。
-private final class ResumeGate: @unchecked Sendable {
+final class ResumeGate: @unchecked Sendable {
     private let lock = NSLock()
     private var resumed = false
 
