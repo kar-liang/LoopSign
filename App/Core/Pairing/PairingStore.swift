@@ -19,11 +19,13 @@ struct PairingInfo: Codable, Equatable {
 enum PairingError: LocalizedError {
     case invalidFormat
     case missingIdentity
+    case material(String)
 
     var errorDescription: String? {
         switch self {
         case .invalidFormat: return "配对文件不是有效的 plist。"
         case .missingIdentity: return "配对文件缺少设备标识字段（udid / 证书）。"
+        case .material(let detail): return detail
         }
     }
 }
@@ -59,8 +61,18 @@ final class PairingStore {
         guard let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
             throw PairingError.invalidFormat
         }
+        // RP 配对文件严格校验：含 private_key 迹象的文件必须通过 RpPairingMaterial 校验，
+        // 缺字段在导入时就报具体缺哪个，不拖到安装步。
+        if plist["private_key"] != nil || plist["e_private_key"] != nil {
+            do {
+                _ = try RpPairingMaterial.parse(plist: plist)
+            } catch let error as RpPairingMaterial.MaterialError {
+                throw PairingError.material(error.localizedDescription)
+            }
+        }
         let described = Self.describe(plist: plist, importedAt: Date(), fileName: url.lastPathComponent)
         guard described.kind != .unknown else { throw PairingError.missingIdentity }
+        AppLog.info("install", "配对文件导入：kind=\(described.kind.rawValue)，键 \(described.plistKeys.joined(separator: ","))")
         try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         info = described
         lastError = nil
@@ -77,6 +89,12 @@ final class PairingStore {
 
     var hasPairing: Bool { info != nil && info?.kind != .unknown }
 
+    /// 已导入的 RP 配对材料（严格校验通过才有值），供安装通道使用。
+    var material: RpPairingMaterial? {
+        guard let data = rawData() else { return nil }
+        return try? RpPairingMaterial.parse(data)
+    }
+
     private static func describe(plist: [String: Any], importedAt: Date, fileName: String) -> PairingInfo {
         let udid = (plist["udid"] as? String)
             ?? (plist["DeviceUDID"] as? String)
@@ -85,7 +103,8 @@ final class PairingStore {
         let hostID = (plist["host_id"] as? String) ?? (plist["HostID"] as? String)
 
         var kind: PairingKind = .unknown
-        if plist["device_public_key"] != nil || plist["host_public_key"] != nil || plist["udid"] != nil {
+        // remote 只认严格校验通过的 RP 材料；udid/host_public_key 不是判定依据。
+        if (try? RpPairingMaterial.parse(plist: plist)) != nil {
             kind = .remote
         } else if plist["DeviceCertificate"] != nil || plist["HostCertificate"] != nil {
             kind = .legacy
