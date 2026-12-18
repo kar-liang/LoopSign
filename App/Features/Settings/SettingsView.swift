@@ -15,6 +15,7 @@ struct SettingsView: View {
     @State private var selfTestLines: [String] = []
     @State private var isRunningSelfTest = false
     @State private var pairingPin: String?
+    @Environment(\.scenePhase) private var scenePhase
     @State private var pairableHost = PairableHost()
     @State private var pairingKeepAlive = PairingKeepAlive()
 
@@ -37,6 +38,9 @@ struct SettingsView: View {
             .padding(.bottom, 120)
         }
         .scrollIndicators(.hidden)
+        .onChange(of: scenePhase) { _, phase in
+            if isRunningSelfTest { AppLog.info("install", "配对期间 scenePhase：\(phase)") }
+        }
         .fileImporter(isPresented: $showPairingImporter,
                       allowedContentTypes: [.propertyList, .data],
                       allowsMultipleSelection: false) { result in

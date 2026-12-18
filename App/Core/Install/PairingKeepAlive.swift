@@ -24,8 +24,13 @@ final class PairingKeepAlive {
             let player = try AVAudioPlayer(data: Self.silenceWAV)
             player.numberOfLoops = -1
             player.volume = 0
-            player.play()
+            let started = player.play()
             self.player = player
+            AppLog.info("install", "配对保活音频已启动（play=\(started)，playing=\(player.isPlaying)）")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, self.running else { return }
+                AppLog.info("install", "配对保活音频 2 秒后状态：playing=\(self.player?.isPlaying ?? false)")
+            }
         } catch {
             AppLog.warn("install", "配对保活启动失败：\(error.localizedDescription)")
         }
@@ -54,7 +59,13 @@ final class PairingKeepAlive {
             content.title = "LoopSign 配对码：\(display)"
             content.body = "在「设置 › 隐私与安全性 › 开发者模式」里输入这个配对码。"
             content.interruptionLevel = .timeSensitive
-            center.add(UNNotificationRequest(identifier: "loopsign-pairing-pin", content: content, trigger: nil))
+            center.add(UNNotificationRequest(identifier: "loopsign-pairing-pin", content: content, trigger: nil)) { error in
+                if let error {
+                    AppLog.warn("install", "配对码通知调度失败：\(error.localizedDescription)")
+                } else {
+                    AppLog.info("install", "配对码通知已调度")
+                }
+            }
         }
     }
 

@@ -62,14 +62,17 @@ final class NWByteStream: ByteStream, @unchecked Sendable {
             connection.stateUpdateHandler = { [weak self] state in
                 switch state {
                 case .ready:
+                    AppLog.info("install", "TCP 连接就绪")
                     self?.beginReceiving()
                     gate.resume(continuation, with: .success(()))
                 case .waiting(let error):
                     AppLog.warn("install", "TCP 等待中：\(error.localizedDescription)")
                 case .failed(let error):
+                    AppLog.warn("install", "TCP 连接失败：\(error.localizedDescription)")
                     self?.fail(ByteStreamError.io(error.localizedDescription))
                     gate.resume(continuation, with: .failure(ByteStreamError.io(error.localizedDescription)))
                 case .cancelled:
+                    AppLog.warn("install", "TCP 连接被取消")
                     gate.resume(continuation, with: .failure(ByteStreamError.closed))
                 default:
                     break
@@ -126,10 +129,12 @@ final class NWByteStream: ByteStream, @unchecked Sendable {
 
     private func fail(_ error: Error) {
         lock.lock()
+        let firstFailure = failure == nil
         if failure == nil { failure = error }
         let pending = waiters
         waiters.removeAll()
         lock.unlock()
+        if firstFailure { AppLog.warn("install", "TCP 流终止：\(error.localizedDescription)") }
         for waiter in pending { waiter.continuation.resume(throwing: error) }
     }
 

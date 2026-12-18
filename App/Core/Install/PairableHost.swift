@@ -62,7 +62,13 @@ final class PairableHost {
         let material = RpPairingMaterial.generate(sendingHost: Self.hostName)
         let stream = try await acceptConnection()
         defer { stream.close() }
-        let peer = try await accept(stream: stream, material: material, pinCallback: pinCallback)
+        let peer: PairSetupCrypto.PeerRecord
+        do {
+            peer = try await accept(stream: stream, material: material, pinCallback: pinCallback)
+        } catch {
+            AppLog.warn("install", "responder 退出：\(error.localizedDescription)")
+            throw error
+        }
         let paired = RpPairingMaterial(
             privateKey: material.privateKey,
             publicKey: material.publicKey,
