@@ -22,7 +22,11 @@ final class ImportTypeTests: XCTestCase {
     }
 
     func testPickerContentTypes() {
-        XCTAssertEqual(DocumentPickerService.Mode.ipa.contentTypes, [UTType.ipaArchive])
+        let types = DocumentPickerService.Mode.ipa.contentTypes
+        // 首选类型打头（与 Feather 一致），自有导出类型与 public.data 兜底。
+        XCTAssertEqual(types.first?.identifier, UTType(filenameExtension: "ipa")?.identifier)
+        XCTAssertTrue(types.contains(UTType.ipaArchive))
+        XCTAssertTrue(types.contains(.data))
         XCTAssertEqual(DocumentPickerService.Mode.folder.contentTypes, [.folder])
         XCTAssertTrue(DocumentPickerService.Mode.ipa.asCopy)
         XCTAssertFalse(DocumentPickerService.Mode.folder.asCopy)

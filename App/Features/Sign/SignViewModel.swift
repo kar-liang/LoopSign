@@ -18,6 +18,11 @@ final class SignViewModel {
 
     /// 后台复制并读取外部文件，避免文件提供方或 ZIP 校验阻塞界面。
     func pickIPA(url: URL) async {
+        guard url.pathExtension.lowercased() == "ipa" else {
+            AppLog.warn("import", "导入被拒：不是 .ipa 文件（\(url.lastPathComponent)）")
+            importError = "请选择 .ipa 文件"
+            return
+        }
         AppLog.info("import", "开始导入 IPA：\(url.lastPathComponent)")
         importError = nil
         resultMessage = nil

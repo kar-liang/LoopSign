@@ -17,7 +17,20 @@ final class DocumentPickerService: NSObject, UIDocumentPickerDelegate {
         var contentTypes: [UTType] {
             switch self {
             case .ipa:
-                return [UTType.ipaArchive]
+                // 选择器按全系统注册表给文件判定类型：.ipa 的首选类型未必是
+                // 本 App 的导出类型（设备上装有其他签名工具时尤其如此），
+                // 只请求自有类型会让全部文件变灰（2026-12-18 真机实测）。
+                // 对照 Feather：请求 UTType(filenameExtension:) 得到的首选类型，
+                // 再叠加自有导出类型与 public.data 兜底，选中后校验后缀。
+                var types: [UTType] = []
+                if let preferred = UTType(filenameExtension: "ipa") {
+                    types.append(preferred)
+                }
+                if !types.contains(UTType.ipaArchive) {
+                    types.append(UTType.ipaArchive)
+                }
+                types.append(.data)
+                return types
             case .folder:
                 return [.folder]
             }
