@@ -220,34 +220,18 @@ func withStreamTimeout<T>(
             do {
                 let box = TimeoutResultBox<T>()
                 box.value = try await operation()
-                if gate.claim() { continuation.resume(returning: box) }
+                gate.resume(continuation, with: .success(box))
             } catch {
-                if gate.claim() { continuation.resume(throwing: error) }
+                gate.resume(continuation, with: .failure(error))
             }
         }
         Task {
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            if gate.claim() {
-                stream.close()
-                continuation.resume(throwing: ByteStreamError.io("\(label)超时（\(Int(seconds))s 内未完成）"))
-            }
+            stream.close()
+            gate.resume(continuation, with: .failure(ByteStreamError.io("\(label)超时（\(Int(seconds))s 内未完成）")))
         }
     }
     return box.value!
-}
-
-/// continuation 只恢复一次的门闩。
-final class ResumeGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var claimed = false
-
-    func claim() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        if claimed { return false }
-        claimed = true
-        return true
-    }
 }
 
 /// 超时竞速的结果盒子（泛型函数内不能嵌套定义类型，故置于文件作用域）。
