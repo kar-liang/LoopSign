@@ -1,0 +1,85 @@
+# LoopSign CircleCI 备用构建（2026-12-18 接入）
+# 定位：GitHub 排队时的第一备用线（Codemagic 作最后储备），手动触发。
+# 免费额度：30,000 credits/月，macOS M4 Pro medium 200 credits/分钟，约 150 分钟/月。
+# 触发方式：push 不自动跑（run_build 默认 false）；在 CircleCI 界面 Trigger Pipeline
+# 并把 run_build 设为 true，或用 API 传参触发。
+# xcode 26.6：2026-12-18 核对镜像列表（26.4.0 已被 26.4.1 取代，26.x 最新保留 26.6）。
+# resource_class 用文档写法 m4pro.medium（无 macos. 前缀，2026-12-18 首轮失败后修正）。
+
+version: 2.1
+
+parameters:
+  run_build:
+    type: boolean
+    default: false
+
+jobs:
+  build-ipa:
+    macos:
+      xcode: 26.6
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+      - run:
+          name: Toolchain info
+          command: |
+            sw_vers
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+      - run:
+          name: Install XcodeGen
+          command: brew install xcodegen
+      - run:
+          name: Build zsign xcframework
+          command: bash scripts/build-zsign.sh
+      - run:
+          name: Generate Xcode project
+          command: xcodegen generate
+      - run:
+          name: Unit tests
+          command: |
+            UDID="$(xcrun simctl list devices available | grep -E 'iPhone' | head -n 1 | sed -E 's/.*\(([0-9A-Fa-f-]{36})\).*/\1/')"
+            if [ -z "$UDID" ]; then
+              echo "找不到可用的 iPhone 模拟器" >&2
+              xcrun simctl list devices available >&2
+              exit 1
+            fi
+            echo "使用模拟器 $UDID"
+            xcodebuild test \
+              -project LoopSign.xcodeproj \
+              -scheme LoopSign \
+              -destination "platform=iOS Simulator,id=$UDID" \
+              -derivedDataPath build/TestDerivedData \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY=""
+      - run:
+          name: Build unsigned IPA
+          command: bash scripts/build-unsigned-ipa.sh
+      - run:
+          name: Verify IPA contents
+          command: |
+            set -euo pipefail
+            IPA="build/LoopSign-unsigned.ipa"
+            unzip -l "$IPA" > /tmp/ipa-contents.txt
+            grep -q "Payload/LoopSign.app/Frameworks/OpenSSL.framework/OpenSSL" /tmp/ipa-contents.txt
+            rm -rf build/verify && mkdir -p build/verify
+            unzip -q "$IPA" -d build/verify
+            APP="build/verify/Payload/LoopSign.app"
+            nm "$APP/LoopSign" > /tmp/symbols.txt
+            grep -q "LSZSignRun" /tmp/symbols.txt
+            test ! -d "$APP/PlugIns/LoopSignLoopback.appex"
+            /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
+            /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist"
+            (cd build && shasum -a 256 LoopSign-unsigned.ipa > LoopSign-unsigned.ipa.sha256)
+            cat build/LoopSign-unsigned.ipa.sha256
+      - store_artifacts:
+          path: build/LoopSign-unsigned.ipa
+      - store_artifacts:
+          path: build/LoopSign-unsigned.ipa.sha256
+
+workflows:
+  build-ipa-workflow:
+    when: << pipeline.parameters.run_build >>
+    jobs:
+      - build-ipa

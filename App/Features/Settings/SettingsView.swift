@@ -12,6 +12,12 @@ struct SettingsView: View {
     @State private var pairingMessage: String?
     @State private var anisetteMessage: String?
     @State private var isTestingAnisette = false
+    @State private var selfTestLines: [String] = []
+    @State private var isRunningSelfTest = false
+    @State private var pairingPin: String?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var pairableHost = PairableHost()
+    @State private var pairingKeepAlive = PairingKeepAlive()
 
     var body: some View {
         @Bindable var store = store
@@ -23,6 +29,7 @@ struct SettingsView: View {
                 anisetteSection(store: store)
                 backgroundSection
                 pairingSection
+                selfTestSection
                 logSection
                 aboutSection
             }
@@ -31,6 +38,9 @@ struct SettingsView: View {
             .padding(.bottom, 120)
         }
         .scrollIndicators(.hidden)
+        .onChange(of: scenePhase) { _, phase in
+            if isRunningSelfTest { AppLog.info("install", "配对期间 scenePhase：\(phase)") }
+        }
         .fileImporter(isPresented: $showPairingImporter,
                       allowedContentTypes: [.propertyList, .data],
                       allowsMultipleSelection: false) { result in
@@ -211,6 +221,105 @@ struct SettingsView: View {
     }
 
 
+
+    // MARK: - Install self-test (M2b)
+
+    private var selfTestSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            GlassSectionHeader(title: "安装链路自检", subtitle: "本机配对 → 配对验证 → 建隧道监听（M2b）")
+
+            Text(vpn.status == .connected
+                 ? "外部隧道就绪。可以开始本机配对或配对验证。"
+                 : "先打开 LocalDevVPN 等外部隧道，隧道就绪后再自检。")
+                .font(.caption)
+                .foregroundStyle(Color.lsSecondaryText)
+
+            if let pairingPin {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("打开「设置 › 隐私与安全性 › 开发者模式」，点「与 LoopSign 配对」，输入下面这个配对码：")
+                        .font(.caption)
+                        .foregroundStyle(Color.lsSecondaryText)
+                    Text(pairingPin)
+                        .font(.system(size: 40, weight: .bold, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
+            }
+
+            if !selfTestLines.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(selfTestLines.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(Color.lsSecondaryText)
+                    }
+                }
+            }
+
+            GlassProminentButton(title: "本机配对", systemImage: "link", tint: LSTheme.indigo) {
+                runSelfTest(pairSetup: true)
+            }
+            .disabled(isRunningSelfTest)
+
+            GlassButton(title: "配对验证 + 建监听", systemImage: "checkmark.shield") {
+                runSelfTest(pairSetup: false)
+            }
+            .disabled(isRunningSelfTest || pairing.material == nil)
+        }
+        .padding(LSTheme.cardPadding)
+        .glassCard(cornerRadius: LSTheme.cornerL)
+    }
+
+    private func runSelfTest(pairSetup: Bool) {
+        isRunningSelfTest = true
+        selfTestLines = []
+        Task { @MainActor in
+            defer { isRunningSelfTest = false; pairingPin = nil; pairableHost.stop(); pairingKeepAlive.stop() }
+            do {
+                if pairSetup {
+                    pairingKeepAlive.start()
+                    selfTestLines.append("广播配对服务，等待系统连入 …")
+                    selfTestLines.append("请打开「设置 › 隐私与安全性 › 开发者模式」，点「与 LoopSign 配对」")
+                    selfTestLines.append("配对码会通过通知显示，输回设置即可，不用切回来")
+                    let keepAlive = pairingKeepAlive
+                    let material = try await pairableHost.runPairing { pin in
+                        Task { @MainActor in
+                            pairingPin = pin
+                            keepAlive.notifyPin(pin)
+                        }
+                    }
+                    try pairing.save(material: material)
+                    selfTestLines.append("本机配对成功，材料已保存（identifier \(material.identifier)）")
+                }
+
+                selfTestLines.append("连接 \(LoopbackConstants.gateway):\(LoopbackConstants.rsdPort) …")
+                let client = try await RPPairingClient.connect()
+                defer { client.close() }
+                selfTestLines.append("握手成功")
+
+                if pairSetup {
+                    guard let material = pairing.material else {
+                        throw PairingError.material("配对材料保存后读取失败")
+                    }
+                    try await client.pairVerify(material: material)
+                    selfTestLines.append("pair-verify 成功")
+                } else {
+                    guard let material = pairing.material else {
+                        throw PairingError.material("没有可用的 RP 配对材料")
+                    }
+                    try await client.pairVerify(material: material)
+                    selfTestLines.append("pair-verify 成功")
+                }
+
+                let port = try await client.createListener()
+                selfTestLines.append("createListener 成功：隧道端口 \(port)")
+                selfTestLines.append("M2b 自检通过 ✅")
+            } catch {
+                selfTestLines.append("失败：\(error.localizedDescription)")
+                AppLog.error("install", "安装链路自检失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
     // MARK: - Logs
 
     private var logSection: some View {
@@ -271,5 +380,22 @@ struct SettingsView: View {
                 .lineLimit(2)
                 .truncationMode(.middle)
         }
+    }
+}
+
+
+/// 配对码输入的等待盒：pair-setup 流程在后台等待用户在设置页输入配对码。
+final class PinContinuationBox: @unchecked Sendable {
+    private var continuation: CheckedContinuation<String, Error>?
+
+    func wait() async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            self.continuation = continuation
+        }
+    }
+
+    func resume(returning pin: String) {
+        continuation?.resume(returning: pin)
+        continuation = nil
     }
 }

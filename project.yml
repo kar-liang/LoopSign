@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.6"
-    CURRENT_PROJECT_VERSION: "7"
+    MARKETING_VERSION: "0.1.15"
+    CURRENT_PROJECT_VERSION: "16"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     TARGETED_DEVICE_FAMILY: "1,2"
     ENABLE_USER_SCRIPT_SANDBOXING: NO
@@ -58,6 +58,7 @@ targets:
     sources:
       - path: Tests
       - path: App/Core/AppleID/GrandSlamSRP.c
+      - path: App/Core/Install/PairSetupSRP.c
     dependencies:
       - target: LoopSign
       - framework: Vendor/OpenSSL.xcframework
@@ -69,6 +70,7 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: Tests/LoopSignTests-Bridging-Header.h
         HEADER_SEARCH_PATHS:
           - "$(SRCROOT)/App/Core/AppleID"
+          - "$(SRCROOT)/App/Core/Install"
           - "$(SRCROOT)/Vendor/OpenSSL.xcframework/ios-arm64_x86_64-simulator/OpenSSL.framework/Headers"
           - "$(SRCROOT)/Vendor/OpenSSL.xcframework/ios-arm64-simulator/OpenSSL.framework/Headers"
           - "$(SRCROOT)/Vendor/OpenSSL.xcframework/ios-arm64/OpenSSL.framework/Headers"
