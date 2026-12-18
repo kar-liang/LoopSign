@@ -120,7 +120,8 @@ final class IdeviceInstaller: InstallService {
     /// 设备已明确回应的错误（AFC 状态码、安装拒绝、格式错误）不重试。
     nonisolated static func isTransportError(_ error: Error) -> Bool {
         switch error {
-        case is ByteStreamError, is UserspaceTCP.TCPError, is CDTunnel.TunnelError:
+        case is ByteStreamError, is UserspaceTCP.TCPError, is CDTunnel.TunnelError,
+             is TLSPSK.TLSError, is RPPairingEnvelope.EnvelopeError:
             return true
         case let xpc as RemoteXPC.XPCError:
             switch xpc {

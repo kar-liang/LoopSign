@@ -183,6 +183,19 @@ final class InstallationProxyClient: @unchecked Sendable {
 
     init(stream: ByteStream) { self.stream = stream }
 
+    /// instproxy 拒绝报文可能只带 Error 不带 ErrorDescription（2026-12-18 审计）：
+    /// 两者任一存在即视为拒绝，文案拼齐原文，避免误报成进度超时。
+    static func installErrorText(_ res: [String: Any]) -> String? {
+        let code = res["Error"] as? String
+        let detail = res["ErrorDescription"] as? String
+        switch (code, detail) {
+        case let (code?, detail?): return "\(code)：\(detail)"
+        case let (code?, nil): return code
+        case let (nil, detail?): return detail
+        case (nil, nil): return nil
+        }
+    }
+
     func lookup(bundleIds: [String]) async throws -> [String: Any] {
         try await RSDServiceConnection.sendPlist([
             "Command": "Lookup",
@@ -191,7 +204,7 @@ final class InstallationProxyClient: @unchecked Sendable {
         let res = try await withStreamTimeout(30, stream: stream, label: "安装代理查询") {
             try await RSDServiceConnection.readPlist(over: self.stream)
         }
-        if let err = res["ErrorDescription"] as? String {
+        if let err = Self.installErrorText(res) {
             throw RemoteXPC.XPCError.installFailed(err)
         }
         return (res["LookupResult"] as? [String: Any]) ?? [:]
@@ -211,7 +224,7 @@ final class InstallationProxyClient: @unchecked Sendable {
             let res = try await withStreamTimeout(120, stream: stream, label: "安装进度") {
                 try await RSDServiceConnection.readPlist(over: self.stream)
             }
-            if let err = res["ErrorDescription"] as? String {
+            if let err = Self.installErrorText(res) {
                 throw RemoteXPC.XPCError.installFailed(err)
             }
             if let percent = res["PercentComplete"] as? NSNumber {

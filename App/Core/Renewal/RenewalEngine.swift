@@ -228,17 +228,18 @@ final class RenewalEngine {
             throw AppleAuthError.protocolError("团队下没有可用的通配 App ID")
         }
 
-        // 3. 下载并校验描述文件
+        // 3. 证书 + 私钥（先于描述文件：首次签名新建的证书必须进描述文件，
+        // 否则 installd 以证书/描述文件不匹配拒绝，2026-12-18 真机前审计）
+        let identity = try await identities.ensureIdentity(appleID: appleID, teamID: teamID, developer: developer)
+        guard let keyPEM = identities.privateKeyPEM(appleID: appleID) else { throw IdentityError.keyMissing }
+
+        // 4. 下载并校验描述文件
         progress = Progress(recordID: progress?.recordID, appName: progress?.appName ?? "", phase: .refreshingProfile, detail: "下载描述文件")
         let profile = try await developer.downloadProfile(teamID: teamID, appIDID: wildcard.appIDID)
         guard !profile.isExpired else { throw AppleAuthError.protocolError("下载到的描述文件已过期") }
         guard profile.covers(bundleID: bundleID) else {
             throw AppleAuthError.protocolError("描述文件不覆盖 \(bundleID)")
         }
-
-        // 4. 证书 + 私钥
-        let identity = try await identities.ensureIdentity(appleID: appleID, teamID: teamID, developer: developer)
-        guard let keyPEM = identities.privateKeyPEM(appleID: appleID) else { throw IdentityError.keyMissing }
 
         // 5. zsign 重签名
         progress = Progress(recordID: progress?.recordID, appName: progress?.appName ?? "", phase: .signing, detail: "zsign 重签名")
