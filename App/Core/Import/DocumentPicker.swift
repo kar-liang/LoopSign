@@ -17,12 +17,17 @@ final class DocumentPickerService: NSObject, UIDocumentPickerDelegate {
         var contentTypes: [UTType] {
             switch self {
             case .ipa:
-                // public.data 打底保证所有文件可点，导入时再校验 .ipa 后缀。
-                return [UTType.ipaArchive, .archive, .data]
+                return [UTType.ipaArchive]
             case .folder:
                 return [.folder]
             }
         }
+
+        /// IPA 用 asCopy（选择器把文件复制进沙盒，拿到的是本地 URL）；
+        /// 文件夹必须原地引用才能存书签。
+        var asCopy: Bool { self == .ipa }
+
+        var allowsMultipleSelection: Bool { self == .ipa }
 
         var logName: String { self == .ipa ? "IPA" : "文件夹" }
     }
@@ -44,13 +49,13 @@ final class DocumentPickerService: NSObject, UIDocumentPickerDelegate {
         }
         self.onPick = onPick
         currentMode = mode
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: mode.contentTypes, asCopy: false)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: mode.contentTypes, asCopy: mode.asCopy)
         picker.delegate = self
-        picker.allowsMultipleSelection = false
+        picker.allowsMultipleSelection = mode.allowsMultipleSelection
         picker.shouldShowFileExtensions = true
         picker.modalPresentationStyle = .fullScreen
         self.picker = picker
-        AppLog.info("import", "文档选择器呈现：\(mode.logName)")
+        AppLog.info("import", "文档选择器呈现：\(mode.logName)（类型 \(mode.contentTypes.map(\.identifier).joined(separator: ","))）")
         top.present(picker, animated: true)
     }
 
@@ -90,8 +95,11 @@ final class DocumentPickerService: NSObject, UIDocumentPickerDelegate {
 }
 
 extension UTType {
-    /// IPA 归档类型，声明在 Info.plist 的 UTImportedTypeDeclarations。
+    /// IPA 归档类型，声明在 Info.plist 的 UTExportedTypeDeclarations
+    /// （自有类型 com.loopsign.ipa，归属系统类型 com.apple.itunes.ipa）。
+    /// 对照 Feather 的做法：系统类型不能由 App 用 UTImportedTypeDeclarations
+    /// 重声明——重声明会毒化类型匹配，选择器里文件会被判定不可选。
     static var ipaArchive: UTType {
-        UTType(importedAs: "com.apple.itunes.ipa", conformingTo: .archive)
+        UTType(exportedAs: "com.loopsign.ipa", conformingTo: .data)
     }
 }

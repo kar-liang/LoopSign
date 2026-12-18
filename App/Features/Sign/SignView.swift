@@ -401,7 +401,7 @@ struct SignView: View {
                     VStack(spacing: 8) {
                         ForEach(folderLibrary.entries) { entry in
                             Button {
-                                Task { await viewModel.pickIPA(url: entry.url) }
+                                Task { await folderLibrary.withFolderAccess { await viewModel.pickIPA(url: entry.url) } }
                             } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: "shippingbox.fill")
