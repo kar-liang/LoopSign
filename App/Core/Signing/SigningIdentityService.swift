@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Observation
+import Security
 
 /// 本机保存的 ID 签身份：开发证书 PEM + 对应私钥（钥匙串）+ 团队信息。
 struct SigningIdentity: Codable, Equatable {
@@ -56,13 +57,40 @@ final class SigningIdentityService {
 
         let keyTag = "com.loopsign.signing.\(appleID)"
         let (key, keyPEM) = try CSRBuilder.loadOrCreateKey(tag: keyTag, label: "LoopSign ID签密钥")
+
+        // 先查证书列表：上一次 CSR 可能已在 Apple 侧建好证书、只是响应没解析
+        // 出内容（0.1.27 实测）。本机私钥是按 tag 持久化的同一把，按公钥匹配
+        // 到已有证书就直接复用，不再提交 CSR（重复提交会被 Apple 以 7460 拒绝）。
+        if let publicDER = try? CSRBuilder.publicKeyDER(of: key),
+           let reused = try? await Self.matchingCertificate(developer: developer, teamID: teamID, publicKeyDER: publicDER),
+           let der = reused.certificateContent {
+            AppLog.info("identity", "复用 Apple 侧已有开发证书（公钥与本机私钥匹配，serial \(reused.serialNumber)）")
+            return try persist(certificate: reused, der: der, appleID: appleID, teamID: teamID, keyTag: keyTag, keyPEM: keyPEM)
+        }
+
         let csr = try CSRBuilder.makeCSR(privateKey: key, commonName: "LoopSign \(appleID)")
-        let certificate = try await developer.submitCSR(teamID: teamID,
+        let certificate: DeveloperCertificate
+        do {
+            certificate = try await developer.submitCSR(teamID: teamID,
                                                         csrPEM: csr,
                                                         machineId: Self.stableMachineID(appleID: appleID, teamID: teamID),
                                                         machineName: "LoopSign")
+        } catch let AppleAuthError.server(code, _) where code == 7460 {
+            // 7460：已有当前证书或待处理请求。证书可能刚签发、列表还没刷到，
+            // 再查一次按公钥找回；仍没有则给出可重试的明确报错。
+            AppLog.warn("identity", "submitCSR 返回 7460（已有证书/待处理请求），回退证书列表按公钥匹配")
+            if let publicDER = try? CSRBuilder.publicKeyDER(of: key),
+               let reused = try? await Self.matchingCertificate(developer: developer, teamID: teamID, publicKeyDER: publicDER),
+               let der = reused.certificateContent {
+                return try persist(certificate: reused, der: der, appleID: appleID, teamID: teamID, keyTag: keyTag, keyPEM: keyPEM)
+            }
+            throw AppleAuthError.protocolError("Apple 已有开发证书或待处理请求，但证书列表中没有与本机私钥匹配的证书，稍后重试")
+        }
         guard let der = certificate.certificateContent else { throw IdentityError.certificateMissing }
+        return try persist(certificate: certificate, der: der, appleID: appleID, teamID: teamID, keyTag: keyTag, keyPEM: keyPEM)
+    }
 
+    private func persist(certificate: DeveloperCertificate, der: Data, appleID: String, teamID: String, keyTag: String, keyPEM: String) throws -> SigningIdentity {
         let identity = SigningIdentity(appleID: appleID,
                                        teamID: teamID,
                                        serialNumber: certificate.serialNumber,
@@ -76,6 +104,24 @@ final class SigningIdentityService {
         try KeychainStore.set(Data(keyPEM.utf8), service: keychainService, account: "key.\(appleID)")
         lastError = nil
         return identity
+    }
+
+    /// 在团队证书列表中找公钥与本机私钥匹配的证书。
+    nonisolated static func matchingCertificate(developer: DeveloperServicesClient, teamID: String, publicKeyDER: Data) async throws -> DeveloperCertificate? {
+        let certificates = try await developer.listCertificates(teamID: teamID)
+        return certificates.first { cert in
+            guard let der = cert.certificateContent else { return false }
+            return certificateMatches(certDER: der, publicKeyDER: publicKeyDER)
+        }
+    }
+
+    /// 证书公钥（PKCS#1 DER）是否与给定公钥 DER 一致。
+    nonisolated static func certificateMatches(certDER: Data, publicKeyDER: Data) -> Bool {
+        guard let cert = SecCertificateCreateWithData(nil, certDER as CFData),
+              let key = SecCertificateCopyKey(cert) else { return false }
+        var error: Unmanaged<CFError>?
+        guard let der = SecKeyCopyExternalRepresentation(key, &error) as Data? else { return false }
+        return der == publicKeyDER
     }
 
     func forget(appleID: String) {
