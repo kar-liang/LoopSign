@@ -38,6 +38,7 @@ final class PairingKeepAlive {
 
     func stop() {
         guard running else { return }
+        AppLog.info("install", "配对保活停止（停止时播放中=\(player?.isPlaying ?? false)）")
         running = false
         player?.stop()
         player = nil
@@ -50,11 +51,19 @@ final class PairingKeepAlive {
 
     /// 配对码生成时调用：App 在后台则发限时通知，用户在设置里就能看到码。
     func notifyPin(_ pin: String) {
-        guard UIApplication.shared.applicationState != .active else { return }
+        let state = UIApplication.shared.applicationState
+        AppLog.info("install", "配对码通知触发（applicationState=\(state.rawValue)，保活播放中=\(player?.isPlaying ?? false)）")
+        guard state != .active else {
+            AppLog.info("install", "App 在前台，配对码直接显示在界面，不发通知")
+            return
+        }
         let display = pin.count == 6 ? "\(pin.prefix(3)) \(pin.suffix(3))" : pin
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-            guard granted else { return }
+            guard granted else {
+                AppLog.warn("install", "配对码通知未获授权，码只能回 LoopSign 界面看")
+                return
+            }
             let content = UNMutableNotificationContent()
             content.title = "LoopSign 配对码：\(display)"
             content.body = "在「设置 › 隐私与安全性 › 开发者模式」里输入这个配对码。"
@@ -72,6 +81,7 @@ final class PairingKeepAlive {
     private func beginBackgroundTask() {
         endBackgroundTask()
         background = UIApplication.shared.beginBackgroundTask(withName: "LoopSign pairing") { [weak self] in
+            AppLog.warn("install", "配对后台任务到期被系统回收（保活只剩音频）")
             Task { @MainActor in self?.endBackgroundTask() }
         }
     }

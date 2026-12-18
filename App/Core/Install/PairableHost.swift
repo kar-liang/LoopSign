@@ -232,7 +232,9 @@ final class PairableHost {
                 "kind": "setupManualPairing",
             ]]]],
         ]
-        try await stream.write(envelope.framePlain(payload: payload, originatedBy: "device"))
+        let frame = envelope.framePlain(payload: payload, originatedBy: "device")
+        try await stream.write(frame)
+        AppLog.info("install", "responder 帧发送完成（TLV \(tlv.count) 字节，帧 \(frame.count) 字节）")
     }
 
     private func recvPairingTLV(stream: ByteStream) async throws -> Data {
