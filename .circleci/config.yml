@@ -1,9 +1,10 @@
 # LoopSign CircleCI 备用构建（2026-12-18 接入）
-# 定位：第三条备用线。GitHub 优先、Codemagic 排队兜底都不可用时手动触发。
+# 定位：GitHub 排队时的第一备用线（Codemagic 作最后储备），手动触发。
 # 免费额度：30,000 credits/月，macOS M4 Pro medium 200 credits/分钟，约 150 分钟/月。
 # 触发方式：push 不自动跑（run_build 默认 false）；在 CircleCI 界面 Trigger Pipeline
 # 并把 run_build 设为 true，或用 API 传参触发。
 # xcode 26.6：2026-12-18 核对镜像列表（26.4.0 已被 26.4.1 取代，26.x 最新保留 26.6）。
+# resource_class 用文档写法 m4pro.medium（无 macos. 前缀，2026-12-18 首轮失败后修正）。
 
 version: 2.1
 
@@ -16,7 +17,7 @@ jobs:
   build-ipa:
     macos:
       xcode: 26.6
-    resource_class: macos.m4pro.medium
+    resource_class: m4pro.medium
     steps:
       - checkout
       - run:
