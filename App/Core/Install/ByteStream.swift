@@ -212,11 +212,10 @@ func withStreamTimeout<T>(
     label: String,
     operation: @escaping @Sendable () async throws -> T
 ) async throws -> T {
-    final class Box: @unchecked Sendable { var value: T? }
     let flag = TimeoutFlag()
-    let box = try await withThrowingTaskGroup(of: Box.self) { group in
+    let box = try await withThrowingTaskGroup(of: TimeoutResultBox<T>.self) { group in
         group.addTask {
-            let box = Box()
+            let box = TimeoutResultBox<T>()
             box.value = try await operation()
             return box
         }
@@ -238,6 +237,9 @@ func withStreamTimeout<T>(
     }
     return box.value!
 }
+
+/// 超时竞速的结果盒子（泛型函数内不能嵌套定义类型，故置于文件作用域）。
+final class TimeoutResultBox<T>: @unchecked Sendable { var value: T? }
 
 /// 保证 continuation 只 resume 一次。
 final class ResumeGate: @unchecked Sendable {
