@@ -116,7 +116,9 @@ final class RenewalEngine {
             let result = try await prepareSignedIPA(appleID: updated.appleID, bundleID: updated.bundleID, inputURL: inputURL)
 
             progress = Progress(recordID: record.id, appName: record.name, phase: .installing, detail: "覆盖安装到设备")
-            try await installer.install(ipaURL: result.signedURL, bundleID: updated.bundleID)
+            try await installer.install(ipaURL: result.signedURL, bundleID: updated.bundleID) { [weak self] text in
+                self?.progress = Progress(recordID: record.id, appName: record.name, phase: .installing, detail: text)
+            }
 
             updated.signedIPAPath = result.signedURL.path
             updated.profileUUID = result.profile.uuid
@@ -154,7 +156,9 @@ final class RenewalEngine {
         let result = try await prepareSignedIPA(appleID: appleID, bundleID: metadata.bundleID, inputURL: ipaURL)
 
         progress = Progress(recordID: nil, appName: metadata.appName, phase: .installing, detail: "安装到设备")
-        try await installer.install(ipaURL: result.signedURL, bundleID: metadata.bundleID)
+        try await installer.install(ipaURL: result.signedURL, bundleID: metadata.bundleID) { [weak self] text in
+            self?.progress = Progress(recordID: nil, appName: metadata.appName, phase: .installing, detail: text)
+        }
 
         // 同一 Bundle ID + Apple ID 重签时复用原记录（保留续签计数），避免重复记录占满列表。
         let existing = store.records.first { $0.bundleID == metadata.bundleID && $0.appleID == appleID }
@@ -209,9 +213,8 @@ final class RenewalEngine {
 
         let teamID = account.selectedTeam?.teamID ?? account.selectedTeamID
         guard !teamID.isEmpty else { throw AppleAuthError.protocolError("未选择开发团队") }
-        guard let udid = pairing.info?.udid, !udid.isEmpty else {
-            throw InstallError.pairingUnsupported("配对文件里没有设备 UDID")
-        }
+        // 本机配对材料不含 udid：installer 会开一次 RSD 会话学到并写回配对文件。
+        let udid = try await installer.deviceUDID()
 
         // 1. 注册设备（已注册则跳过）
         let devices = try await developer.listDevices(teamID: teamID)

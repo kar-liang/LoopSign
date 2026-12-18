@@ -91,6 +91,22 @@ final class PairingStore {
         AppLog.info("install", "本机配对材料已保存：identifier=\(material.identifier)")
     }
 
+    /// 记录从 RSD 握手学到的设备 UDID：本机配对生成的材料 plist 不含 udid，
+    /// 而签名准备（注册设备）需要它。写回同一配对文件（多一个 udid 键，
+    /// RpPairingMaterial.parse 不受影响），之后 describe 能直接读到。
+    func recordDeviceUDID(_ udid: String) {
+        guard !udid.isEmpty, info?.udid != udid,
+              let data = rawData(),
+              var plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            return
+        }
+        plist["udid"] = udid
+        guard let out = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) else { return }
+        try? out.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        load()
+        AppLog.info("install", "已记录设备 UDID（来自 RSD 握手）")
+    }
+
     func remove() {
         try? FileManager.default.removeItem(at: fileURL)
         info = nil
