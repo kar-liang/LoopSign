@@ -120,8 +120,12 @@ enum PairSetupCrypto {
         }
 
         func begin(salt: Data, pin: String) throws -> Data {
-            // 设备要求 B 恰好 384 字节（对齐 idevice responder）：不足就换临时私钥重试。
+            // 设备要求 B 恰好 384 字节（对齐 idevice responder）：不足就换临时私钥重试；
+            // 每次重试用全新 C 上下文，避免二次 begin 污染上下文状态。
             for _ in 0..<64 {
+                if let context { ls_ps_server_destroy(context) }
+                context = ls_ps_server_create()
+                guard context != nil else { throw SetupError.srpUnavailable }
                 let publicKeyB = try beginOnce(salt: salt, pin: pin)
                 if publicKeyB.count == 384 { return publicKeyB }
             }

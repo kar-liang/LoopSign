@@ -82,12 +82,17 @@ final class PairableHostTests: XCTestCase {
 
     /// 设备角色模拟：握手 → M1 → SRP → M3 → M5 → 校验 M6 里的主机身份。
     func testResponderPairingEndToEnd() async throws {
+        try await withTimeout(seconds: 30) { try await self.responderEndToEnd() }
+    }
+
+    private func responderEndToEnd() async throws {
         let (hostEnd, deviceEnd) = PipeStream.pair()
         let host = PairableHost()
         let material = RpPairingMaterial.generate(sendingHost: "LoopSign")
         let pinBox = PinBox()
         let responderTask = Task {
-            try await host.runResponder(stream: hostEnd, material: material) { pin in
+            defer { hostEnd.close() }
+            return try await host.runResponder(stream: hostEnd, material: material) { pin in
                 pinBox.set(pin)
             }
         }
@@ -153,12 +158,17 @@ final class PairableHostTests: XCTestCase {
 
     /// 配对码错误时 responder 回 M4 Error 并抛错。
     func testResponderRejectsWrongPin() async throws {
+        try await withTimeout(seconds: 30) { try await self.responderWrongPin() }
+    }
+
+    private func responderWrongPin() async throws {
         let (hostEnd, deviceEnd) = PipeStream.pair()
         let host = PairableHost()
         let material = RpPairingMaterial.generate(sendingHost: "LoopSign")
         let pinBox = PinBox()
         let responderTask = Task {
-            try await host.runResponder(stream: hostEnd, material: material) { pin in
+            defer { hostEnd.close() }
+            return try await host.runResponder(stream: hostEnd, material: material) { pin in
                 pinBox.set(pin)
             }
         }
@@ -206,6 +216,19 @@ final class PairableHostTests: XCTestCase {
         } catch {
             // expected
         }
+    }
+}
+
+/// 测试超时：挂住时快速失败而不是耗满构建时长。
+func withTimeout(seconds: TimeInterval, operation: @escaping @Sendable () async throws -> Void) async throws {
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        group.addTask { try await operation() }
+        group.addTask {
+            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            throw ByteStreamError.timeout
+        }
+        defer { group.cancelAll() }
+        try await group.next()
     }
 }
 
