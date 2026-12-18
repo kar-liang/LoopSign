@@ -129,7 +129,6 @@ final class PairableHost {
                         pinCallback: @escaping @Sendable (String) -> Void) async throws -> PairSetupCrypto.PeerRecord {
         try await responderHandshake(stream: stream)
 
-        print("responder: recv M1")
         let m1 = try await recvPairingTLV(stream: stream)
         let m1Items = try TLV8.decode(m1)
         guard TLV8.value(m1Items, tag: .state)?.first == 0x01 else { throw HostError.unexpectedState }
@@ -140,35 +139,38 @@ final class PairableHost {
         var salt = Data(count: 16)
         _ = salt.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }
         let pin = String(format: "%06d", Int.random(in: 0..<1_000_000))
-        print("responder: SRP begin")
         let publicKeyB = try server.begin(salt: salt, pin: pin)
         pinCallback(pin)
         AppLog.info("install", "pair-setup M1 收到，配对码已显示，等待用户在设置输码")
-        print("responder: send M2")
         try await sendPairingTLV(stream: stream,
                                  tlv: PairSetupCrypto.buildResponderM2(salt: salt, publicKeyB: publicKeyB))
+        AppLog.info("install", "pair-setup M2 已发（B \(publicKeyB.count) 字节），等待设备输码后发 M3")
 
-        print("responder: recv M3")
         let m3 = try await recvPairingTLV(stream: stream)
         let (publicKeyA, clientProof) = try PairSetupCrypto.parseResponderM3(m3)
+        AppLog.info("install", "pair-setup M3 收到（A \(publicKeyA.count) 字节，证明 \(clientProof.count) 字节），校验中")
         let sessionKey: Data
         do {
             let (serverProof, key) = try server.verify(publicKeyA: publicKeyA, proof: clientProof)
             sessionKey = key
             try await sendPairingTLV(stream: stream, tlv: PairSetupCrypto.buildResponderM4(proof: serverProof))
+            AppLog.info("install", "pair-setup M4 已发，等待设备 M5")
         } catch {
+            AppLog.warn("install", "pair-setup SRP 校验失败：\(error.localizedDescription)")
             try? await sendPairingTLV(stream: stream, tlv: PairSetupCrypto.buildResponderM4Error())
             throw error
         }
         AppLog.info("install", "pair-setup SRP 完成（responder）")
 
-        print("responder: recv M5")
         let m5 = try await recvPairingTLV(stream: stream)
+        AppLog.info("install", "pair-setup M5 收到（\(m5.count) 字节），解密中")
         let peer = try PairSetupCrypto.parseResponderM5(m5, sessionKey: sessionKey)
+        AppLog.info("install", "pair-setup M5 解密完成（peer 公钥 \(peer.publicKey?.count ?? 0) 字节，altIRK \(peer.altIRK?.count ?? 0) 字节）")
         let m6 = try PairSetupCrypto.buildResponderM6(
             material: material, sessionKey: sessionKey,
             hostAltIRK: Self.hostAltIRK, name: Self.hostName, model: Self.hostModel)
         try await sendPairingTLV(stream: stream, tlv: m6)
+        AppLog.info("install", "pair-setup M6 已发")
         return peer
     }
 
