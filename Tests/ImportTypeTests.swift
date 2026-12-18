@@ -11,11 +11,9 @@ final class ImportTypeTests: XCTestCase {
         let type = UTType.ipaArchive
         XCTAssertEqual(type.identifier, "com.loopsign.ipa")
         XCTAssertTrue(type.conforms(to: .data))
-        let systemIPA = UTType("com.apple.itunes.ipa")
-        XCTAssertNotNil(systemIPA)
-        if let systemIPA {
-            XCTAssertTrue(type.conforms(to: systemIPA))
-        }
+        // com.apple.itunes.ipa 在 iOS 上不是系统注册类型（UTType(identifier:) 返回 nil，
+        // 2026-12-18 CircleCI 实测），导出声明里写它作父类型只是与 Feather 对齐的
+        // 兼容写法，不做存在性断言。
     }
 
     func testIPAExtensionResolvesToDeclaredType() {
