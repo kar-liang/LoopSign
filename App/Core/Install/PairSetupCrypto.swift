@@ -154,6 +154,7 @@ enum PairSetupCrypto {
                     }
                 }
             }
+            print("srp-server-begin ok=\(ok) length=\(length)")
             guard ok == 1, length > 0 else { throw SetupError.srpFailed }
             return buffer.prefix(length)
         }
