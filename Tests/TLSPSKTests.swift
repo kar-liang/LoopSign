@@ -118,4 +118,114 @@ final class TLSPSKTests: XCTestCase {
         XCTAssertEqual(info.mtu, 1500)
         XCTAssertThrowsError(try CDTunnel.parseResponse(frame: Data("XXXXXXXX".utf8) + frame.dropFirst(8)))
     }
+
+    func testCDTunnelDefaultsForMissingOptionalFields() throws {
+        let responseJSON = "{\"clientParameters\":{\"address\":\"fd00::2\"},\"serverAddress\":\"fd00::1\"}"
+        var frame = Data("CDTunnel".utf8)
+        var lenBE = UInt16(responseJSON.utf8.count).bigEndian
+        withUnsafeBytes(of: &lenBE) { frame.append(contentsOf: $0) }
+        frame.append(Data(responseJSON.utf8))
+        let info = try CDTunnel.parseResponse(frame: frame)
+        XCTAssertEqual(info.serverRSDPort, 0)
+        XCTAssertEqual(info.mtu, 1500)
+    }
+
+    func testHandshakeBufferFragmentation() {
+        var buffer = TLSPSK.HandshakeMessageBuffer()
+        let shd = TLSPSK.makeHandshake(type: 0x0E, body: Data())
+        XCTAssertTrue(buffer.append(Data(shd.prefix(2))).isEmpty)
+        let msgs = buffer.append(Data(shd.dropFirst(2)))
+        XCTAssertEqual(msgs.count, 1)
+        XCTAssertEqual(msgs.first?.type, 0x0E)
+        let two = TLSPSK.makeHandshake(type: 0x02, body: Data([1, 2, 3])) + shd
+        XCTAssertEqual(buffer.append(two).count, 2)
+    }
+
+    func testHandshakeTimeout() async {
+        let (client, _) = PipeStream.pair()
+        do {
+            _ = try await TLSPSKStream.handshake(over: client, psk: psk, timeout: 0.3)
+            XCTFail("服务端无响应时应超时")
+        } catch let error as TLSPSK.TLSError {
+            if case .handshakeTimeout = error {} else {
+                XCTFail("错误类型不对：\(error)")
+            }
+        } catch {
+            XCTFail("错误类型不对：\(error)")
+        }
+    }
+
+    // MARK: - 假服务端全握手（ServerHelloDone 跨记录分片 + 应用数据往返）
+
+    func testFullHandshakeWithFragmentedHelloDone() async throws {
+        func readRecord(_ stream: ByteStream) async throws -> (UInt8, Data) {
+            let header = try await stream.readExact(5)
+            let len = (Int(header[3]) << 8) | Int(header[4])
+            return (header[0], try await stream.readExact(len))
+        }
+        func serverEncrypt(keys: TLSPSK.KeyBlock, seq: UInt64, contentType: UInt8, plaintext: Data) throws -> Data {
+            let mac = TLSPSK.computeMAC(macKey: keys.serverMacKey, seq: seq, contentType: contentType, data: plaintext, suite: keys.suite)
+            var payload = plaintext
+            payload.append(mac)
+            let padLen = 16 - (payload.count % 16)
+            payload.append(Data(repeating: UInt8(padLen - 1), count: padLen))
+            let iv = Data((0x10...0x1F).map { UInt8($0) })
+            return iv + (try TLSPSK.aesCBC(key: keys.serverWriteKey, iv: iv, data: payload, encrypt: true))
+        }
+
+        let (clientPipe, serverPipe) = PipeStream.pair()
+        let pskCopy = psk
+        let serverRandomCopy = serverRandom
+        let serverTask = Task {
+            let (_, chPayload) = try await readRecord(serverPipe)
+            let clientRandom = Data(chPayload[6..<38])
+            var transcript = chPayload
+            let suite = TLSPSK.Suite.aes256CbcSha384
+            var shBody = Data([0x03, 0x03])
+            shBody.append(serverRandomCopy)
+            shBody.append(0x00)
+            shBody.append(contentsOf: suite.bytes)
+            shBody.append(0x00)
+            let sh = TLSPSK.makeHandshake(type: 0x02, body: shBody)
+            let shd = TLSPSK.makeHandshake(type: 0x0E, body: Data())
+            transcript.append(sh)
+            transcript.append(shd)
+            try await serverPipe.write(TLSPSK.makeRecord(contentType: 0x16, payload: sh))
+            // ServerHelloDone 分成两条记录发，验证客户端跨记录累积
+            try await serverPipe.write(TLSPSK.makeRecord(contentType: 0x16, payload: Data(shd.prefix(2))))
+            try await serverPipe.write(TLSPSK.makeRecord(contentType: 0x16, payload: Data(shd.dropFirst(2))))
+
+            let master = TLSPSK.deriveMasterSecret(psk: pskCopy, clientRandom: clientRandom, serverRandom: serverRandomCopy, suite: suite)
+            let keys = TLSPSK.deriveKeyBlock(master: master, clientRandom: clientRandom, serverRandom: serverRandomCopy, suite: suite)
+
+            let (_, ckePayload) = try await readRecord(serverPipe)
+            transcript.append(ckePayload)
+            let (ccsType, _) = try await readRecord(serverPipe)
+            XCTAssertEqual(ccsType, 0x14)
+            let (_, encFin) = try await readRecord(serverPipe)
+            let clientFin = try TLSPSK.decryptRecord(keys: keys, isServer: false, seq: 0, contentType: 0x16, encrypted: encFin)
+            let expectedVD = TLSPSK.finishedVerifyData(master: master, label: "client finished", transcript: transcript, suite: suite)
+            XCTAssertEqual(clientFin, TLSPSK.makeHandshake(type: 0x14, body: expectedVD))
+            transcript.append(clientFin)
+
+            try await serverPipe.write(TLSPSK.makeRecord(contentType: 0x14, payload: Data([0x01])))
+            let serverVD = TLSPSK.finishedVerifyData(master: master, label: "server finished", transcript: transcript, suite: suite)
+            let serverFin = TLSPSK.makeHandshake(type: 0x14, body: serverVD)
+            let encServerFin = try serverEncrypt(keys: keys, seq: 0, contentType: 0x16, plaintext: serverFin)
+            try await serverPipe.write(TLSPSK.makeRecord(contentType: 0x16, payload: encServerFin))
+
+            let (_, encPing) = try await readRecord(serverPipe)
+            let ping = try TLSPSK.decryptRecord(keys: keys, isServer: false, seq: 1, contentType: 0x17, encrypted: encPing)
+            XCTAssertEqual(String(decoding: ping, as: UTF8.self), "ping")
+            let encPong = try serverEncrypt(keys: keys, seq: 1, contentType: 0x17, plaintext: Data("pong".utf8))
+            try await serverPipe.write(TLSPSK.makeRecord(contentType: 0x17, payload: encPong))
+        }
+
+        let tls = try await TLSPSKStream.handshake(over: clientPipe, psk: psk, timeout: 5)
+        XCTAssertTrue(tls.serverFinishedVerified)
+        try await tls.write(Data("ping".utf8))
+        let pong = try await tls.readExact(4)
+        XCTAssertEqual(String(decoding: pong, as: UTF8.self), "pong")
+        try await serverTask.value
+    }
 }
