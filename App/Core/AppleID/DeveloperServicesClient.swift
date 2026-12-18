@@ -172,7 +172,26 @@ actor DeveloperServicesClient {
         }
     }
 
-    /// 免费账号没有创建 App ID 的权限，直接下载团队通配描述文件（覆盖所有 Bundle ID）。
+    /// 创建 App ID（免费个人团队可用，每周 10 个新名额；AltStore 同样走此接口）。
+    /// identifier 为完整 Bundle ID；name 仅保留字母数字与空格（Apple 对名称有字符限制）。
+    func createAppID(teamID: String, identifier: String, name: String) async throws -> AppIDRecord {
+        let sanitized = String(name.unicodeScalars.filter {
+            CharacterSet.alphanumerics.contains($0) || $0 == " "
+        }).trimmingCharacters(in: .whitespaces)
+        let response = try await post(action: "ios/addAppId.action",
+                                      parameters: ["identifier": identifier,
+                                                   "name": sanitized.isEmpty ? "LoopSign App" : sanitized],
+                                      teamID: teamID)
+        let entry = (response["appId"] as? [String: Any]) ?? response
+        guard let appIDID = Self.stringValue(entry["appIdId"]), !appIDID.isEmpty else {
+            throw AppleAuthError.protocolError("addAppId 响应缺少 appIdId（键：\(entry.keys.sorted().joined(separator: ","))）")
+        }
+        return AppIDRecord(appIDID: appIDID,
+                           identifier: entry["identifier"] as? String ?? identifier,
+                           name: entry["name"] as? String ?? sanitized)
+    }
+
+    /// 下载指定 App ID 的团队描述文件（通配 App ID 覆盖所有 Bundle ID）。
     func downloadProfile(teamID: String, appIDID: String) async throws -> ProvisioningProfile {
         let response = try await post(action: "ios/downloadTeamProvisioningProfile.action",
                                       parameters: ["appIdId": appIDID],

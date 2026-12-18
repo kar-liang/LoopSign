@@ -72,6 +72,7 @@ final class SignViewModel {
             resultMessage = "「\(record.name)」签名并安装完成，有效期至 \(RenewalEngine.dateText(record.profileExpiresAt))。"
             store.load()
         } catch {
+            AppLog.error("renewal", "签名并安装失败：\(error.localizedDescription)")
             resultSuccess = false
             resultMessage = error.localizedDescription
         }

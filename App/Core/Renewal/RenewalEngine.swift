@@ -207,6 +207,14 @@ final class RenewalEngine {
         }
     }
 
+    /// App ID 选择：通配优先（覆盖所有 Bundle ID、零名额消耗），其次精确匹配本 App。
+    nonisolated static func selectAppID(from appIDs: [AppIDRecord], bundleID: String) -> AppIDRecord? {
+        if let wildcard = appIDs.first(where: { $0.identifier == "*" || $0.identifier.hasSuffix(".*") }) {
+            return wildcard
+        }
+        return appIDs.first { $0.identifier.caseInsensitiveCompare(bundleID) == .orderedSame }
+    }
+
     private func prepareSignedIPAOnce(appleID: String, bundleID: String, inputURL: URL) async throws -> SignedResult {
         guard let token = account.token else { throw AppleAuthError.invalidCredentials }
         let developer = account.makeDeveloperClient(token: token)
@@ -217,25 +225,38 @@ final class RenewalEngine {
         let udid = try await installer.deviceUDID()
 
         // 1. 注册设备（已注册则跳过）
+        AppLog.info("renewal", "签名准备：查询团队设备（UDID \(udid)）")
         let devices = try await developer.listDevices(teamID: teamID)
         if !devices.contains(where: { $0.deviceNumber.caseInsensitiveCompare(udid) == .orderedSame }) {
+            AppLog.info("renewal", "签名准备：注册设备")
             try await developer.registerDevice(teamID: teamID, udid: udid, name: "LoopSign")
         }
+        AppLog.info("renewal", "签名准备：设备就绪")
 
-        // 2. 免费账号使用团队通配 App ID
+        // 2. App ID：优先团队通配（零名额消耗），其次本 App 专属，
+        // 都没有则创建专属 App ID（新建个人团队没有通配 ID，
+        // 2026-12-18 真机实测卡死于此；AltStore 同样按需创建）。
         let appIDs = try await developer.listAppIDs(teamID: teamID)
-        guard let wildcard = appIDs.first(where: { $0.identifier == "*" || $0.identifier.hasSuffix(".*") }) else {
-            throw AppleAuthError.protocolError("团队下没有可用的通配 App ID")
+        let appID: AppIDRecord
+        if let selected = Self.selectAppID(from: appIDs, bundleID: bundleID) {
+            appID = selected
+            AppLog.info("renewal", "签名准备：使用 App ID \(selected.identifier)")
+        } else {
+            AppLog.info("renewal", "签名准备：创建 App ID \(bundleID)")
+            appID = try await developer.createAppID(teamID: teamID, identifier: bundleID, name: "LoopSign \(bundleID)")
+            AppLog.info("renewal", "签名准备：App ID 已创建 \(appID.identifier)")
         }
 
         // 3. 证书 + 私钥（先于描述文件：首次签名新建的证书必须进描述文件，
         // 否则 installd 以证书/描述文件不匹配拒绝，2026-12-18 真机前审计）
+        AppLog.info("renewal", "签名准备：确保签名证书")
         let identity = try await identities.ensureIdentity(appleID: appleID, teamID: teamID, developer: developer)
         guard let keyPEM = identities.privateKeyPEM(appleID: appleID) else { throw IdentityError.keyMissing }
 
         // 4. 下载并校验描述文件
+        AppLog.info("renewal", "签名准备：下载描述文件")
         progress = Progress(recordID: progress?.recordID, appName: progress?.appName ?? "", phase: .refreshingProfile, detail: "下载描述文件")
-        let profile = try await developer.downloadProfile(teamID: teamID, appIDID: wildcard.appIDID)
+        let profile = try await developer.downloadProfile(teamID: teamID, appIDID: appID.appIDID)
         guard !profile.isExpired else { throw AppleAuthError.protocolError("下载到的描述文件已过期") }
         guard profile.covers(bundleID: bundleID) else {
             throw AppleAuthError.protocolError("描述文件不覆盖 \(bundleID)")
