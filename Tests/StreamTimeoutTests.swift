@@ -33,4 +33,26 @@ final class StreamTimeoutTests: XCTestCase {
         let value = try await withStreamTimeout(5, stream: stream, label: "测试") { 42 }
         XCTAssertEqual(value, 42)
     }
+
+    /// 操作先完成时，超时任务不得在之后关流误杀同一流上的后续操作
+    /// （2026-12-18 CI：AFC 响应超时误报）。
+    func testCompletedOperationDoesNotCloseStreamLater() async throws {
+        let stream = CloseCountingStream()
+        _ = try await withStreamTimeout(0.3, stream: stream, label: "测试") { 1 }
+        try await Task.sleep(nanoseconds: 600_000_000)
+        XCTAssertEqual(stream.closeCount, 0, "操作已完成，超时任务不应关流")
+    }
+
+    private final class CloseCountingStream: ByteStream, @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var closeCount = 0
+        func readExact(_ count: Int) async throws -> Data { Data(count: count) }
+        func readSome(max: Int) async throws -> Data { Data(count: max) }
+        func write(_ data: Data) async throws {}
+        func close() {
+            lock.lock()
+            closeCount += 1
+            lock.unlock()
+        }
+    }
 }

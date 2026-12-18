@@ -227,8 +227,12 @@ func withStreamTimeout<T>(
         }
         Task {
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            stream.close()
-            gate.resume(continuation, with: .failure(ByteStreamError.io("\(label)超时（\(Int(seconds))s 内未完成）")))
+            // 只有赢得门闩才关流：操作已完成时关流会误杀同一流上的后续操作
+            // （2026-12-18 CI：AFC 响应超时误报）。
+            if gate.claim() {
+                stream.close()
+                continuation.resume(throwing: ByteStreamError.io("\(label)超时（\(Int(seconds))s 内未完成）"))
+            }
         }
     }
     return box.value!
@@ -241,6 +245,15 @@ final class TimeoutResultBox<T>: @unchecked Sendable { var value: T? }
 final class ResumeGate: @unchecked Sendable {
     private let lock = NSLock()
     private var resumed = false
+
+    /// 先占门闩再做副作用（如关流），与 resume 共用同一标志。
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if resumed { return false }
+        resumed = true
+        return true
+    }
 
     @discardableResult
     func resume<T>(_ continuation: CheckedContinuation<T, Error>, with result: Result<T, Error>) -> Bool {
