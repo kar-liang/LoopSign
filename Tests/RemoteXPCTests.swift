@@ -179,10 +179,17 @@ final class FakeEnd: ByteStream, @unchecked Sendable {
                 return out
             }
             lock.unlock()
+            // 查缓冲与登记等待者必须原子：deliver 若在两者之间到达，
+            // 等待者永远等不到唤醒（2026-12-18 CI 间歇 AFC 超时）。
             await withCheckedContinuation { cont in
                 lock.lock()
-                waiters.append(cont)
-                lock.unlock()
+                if buffer.isEmpty {
+                    waiters.append(cont)
+                    lock.unlock()
+                } else {
+                    lock.unlock()
+                    cont.resume()
+                }
             }
         }
     }
