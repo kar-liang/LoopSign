@@ -349,8 +349,35 @@ struct SettingsView: View {
                     selfTestLines.append("RSD 端口暂无首包（服务端等客户端先说话，属正常）")
                 }
                 rsdConn.close()
-                adapter.close()
                 selfTestLines.append("M2d 自检通过 ✅")
+
+                let rsdConnection = try await adapter.connect(port: UInt16(clamping: info.serverRSDPort))
+                let handshake = try await RSDHandshake.perform(stream: rsdConnection, handshakeUUID: UUID(uuidString: material.identifier) ?? UUID())
+                selfTestLines.append("RSD 服务发现成功：\(handshake.services.count) 个服务（协议版本 \(handshake.protocolVersion)）")
+                AppLog.info("install", "RSD 服务发现成功：\(handshake.services.count) 个服务")
+                guard let afcService = handshake.services["com.apple.afc.shim.remote"] else {
+                    throw RemoteXPC.XPCError.serviceNotFound("com.apple.afc.shim.remote")
+                }
+                guard let instService = handshake.services["com.apple.mobile.installation_proxy.shim.remote"] else {
+                    throw RemoteXPC.XPCError.serviceNotFound("com.apple.mobile.installation_proxy.shim.remote")
+                }
+                selfTestLines.append("AFC 端口 \(afcService.port)，安装代理端口 \(instService.port)")
+
+                let afcConnection = try await adapter.connect(port: afcService.port)
+                try await RSDServiceConnection.checkin(over: afcConnection)
+                let afc = AFCClient(stream: afcConnection)
+                try await afc.ensurePublicStaging()
+                let staging = try await afc.listDir("PublicStaging")
+                selfTestLines.append("AFC 连接成功：PublicStaging 现有 \(staging.count) 项")
+                AppLog.info("install", "AFC 连接成功，PublicStaging \(staging.count) 项")
+
+                let instConnection = try await adapter.connect(port: instService.port)
+                try await RSDServiceConnection.checkin(over: instConnection)
+                let instProxy = InstallationProxyClient(stream: instConnection)
+                let lookup = try await instProxy.lookup(bundleIds: ["com.loopsign.app"])
+                selfTestLines.append(lookup["com.loopsign.app"] != nil ? "安装代理查询成功：已找到 LoopSign 本体" : "安装代理查询完成：未找到 LoopSign 本体（不影响安装通道）")
+                selfTestLines.append("M2e 自检通过 ✅")
+                adapter.close()
             } catch {
                 selfTestLines.append("失败：\(error.localizedDescription)")
                 AppLog.error("install", "安装链路自检失败：\(error.localizedDescription)")
