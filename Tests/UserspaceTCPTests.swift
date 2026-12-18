@@ -42,7 +42,7 @@ final class UserspaceTCPTests: XCTestCase {
 
     func testOptionParsing() {
         XCTAssertEqual(UserspaceTCP.windowScale(fromOptions: Data([3, 3, 8, 0])), 8)
-        XCTAssertEqual(UserspaceTCP.mss(fromOptions: Data([2, 4, 0x3E, 0x4C])), 15940)
+        XCTAssertEqual(UserspaceTCP.mss(fromOptions: Data([2, 4, 0x3E, 0x4C])), 15948)
         XCTAssertNil(UserspaceTCP.windowScale(fromOptions: Data([0, 0, 0, 0])))
     }
 
