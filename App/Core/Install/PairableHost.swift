@@ -232,7 +232,7 @@ final class PairableHost {
                 "kind": "setupManualPairing",
             ]]]],
         ]
-        let frame = envelope.framePlain(payload: payload, originatedBy: "device")
+        let frame = try envelope.framePlain(payload: payload, originatedBy: "device")
         try await stream.write(frame)
         AppLog.info("install", "responder 帧发送完成（TLV \(tlv.count) 字节，帧 \(frame.count) 字节）")
     }
