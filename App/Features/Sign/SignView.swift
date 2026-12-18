@@ -11,7 +11,7 @@ struct SignView: View {
     @State private var appleIDInput = ""
     @State private var passwordInput = ""
     @State private var codeInput = ""
-    @State private var pickerMode: DocumentPicker.Mode?
+    @State private var pickerMode: DocumentPickerPresenter.Mode?
     @State private var selectedPhoneID: Int?
 
     private var viewModel: SignViewModel { model.signViewModel }
@@ -32,19 +32,16 @@ struct SignView: View {
             .padding(.bottom, 120)
         }
         .scrollIndicators(.hidden)
-        .sheet(item: $pickerMode) { mode in
-            DocumentPicker(mode: mode) { url in
-                pickerMode = nil
+        .background {
+            DocumentPickerPresenter(mode: $pickerMode) { mode, url in
                 switch mode {
                 case .ipa:
                     Task { await viewModel.pickIPA(url: url) }
                 case .folder:
                     Task { await folderLibrary.pickFolder(url: url) }
                 }
-            } onCancel: {
-                pickerMode = nil
             }
-            .ignoresSafeArea()
+            .frame(width: 0, height: 0)
         }
         .onAppear {
             if appleIDInput.isEmpty { appleIDInput = account.account }

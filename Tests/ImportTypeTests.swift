@@ -18,7 +18,7 @@ final class ImportTypeTests: XCTestCase {
     }
 
     func testPickerContentTypes() {
-        XCTAssertTrue(DocumentPicker.Mode.ipa.contentTypes.contains(UTType.ipaArchive))
-        XCTAssertEqual(DocumentPicker.Mode.folder.contentTypes, [.folder])
+        XCTAssertTrue(DocumentPickerPresenter.Mode.ipa.contentTypes.contains(UTType.ipaArchive))
+        XCTAssertEqual(DocumentPickerPresenter.Mode.folder.contentTypes, [.folder])
     }
 }
