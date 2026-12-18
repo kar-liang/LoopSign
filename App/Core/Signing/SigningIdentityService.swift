@@ -109,10 +109,15 @@ final class SigningIdentityService {
     /// 在团队证书列表中找公钥与本机私钥匹配的证书。
     nonisolated static func matchingCertificate(developer: DeveloperServicesClient, teamID: String, publicKeyDER: Data) async throws -> DeveloperCertificate? {
         let certificates = try await developer.listCertificates(teamID: teamID)
-        return certificates.first { cert in
+        if let match = certificates.first(where: { cert in
             guard let der = cert.certificateContent else { return false }
             return certificateMatches(certDER: der, publicKeyDER: publicKeyDER)
+        }) {
+            return match
         }
+        let summary = certificates.map { "\($0.serialNumber.prefix(8))…(\($0.certificateContent == nil ? "无内容" : "有内容"))" }.joined(separator: ", ")
+        AppLog.warn("identity", "证书列表无公钥匹配项（共 \(certificates.count) 张：\(summary)）")
+        return nil
     }
 
     /// 证书公钥（PKCS#1 DER）是否与给定公钥 DER 一致。

@@ -115,27 +115,27 @@ actor DeveloperServicesClient {
     // MARK: Certificates
 
     func listCertificates(teamID: String) async throws -> [DeveloperCertificate] {
-        let data = try await sendServicesRequest(path: "certificates",
-                                                 parameters: ["filter[certificateType]": "IOS_DEVELOPMENT"],
-                                                 teamID: teamID,
-                                                 methodOverride: "GET")
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let items = json["data"] as? [[String: Any]] else {
-            return []
-        }
-        return items.compactMap { item in
+        // 与 submitCSR 同族的旧式 action：响应带 certificateContent。
+        // 之前走新式 services/certificates（plist body + JSON 解析）实测拿不到
+        // 可匹配的证书（0.1.29 真机：列表匹配为空、CSR 又撞 7460）。
+        let response = try await post(action: "ios/listDevelopmentCertificates.action", parameters: [:], teamID: teamID)
+        let items = (response["certificates"] as? [[String: Any]])
+            ?? (response["data"] as? [[String: Any]])
+            ?? []
+        let certificates = items.compactMap { item -> DeveloperCertificate? in
             let attributes = item["attributes"] as? [String: Any] ?? item
             let serial = (attributes["serialNumber"] as? String)
                 ?? (attributes["serialNum"] as? String)
                 ?? ""
-            let content = Self.certificateContent(from: attributes)
             return DeveloperCertificate(name: attributes["name"] as? String ?? "Certificate",
                                         serialNumber: serial,
                                         certificateID: (item["id"] as? String) ?? (attributes["certificateId"] as? String),
                                         machineName: attributes["machineName"] as? String,
                                         expirationDate: Self.parseDate(attributes["expirationDate"]),
-                                        certificateContent: content)
+                                        certificateContent: Self.certificateContent(from: attributes))
         }
+        AppLog.info("devservices", "证书列表：\(certificates.count) 张，其中 \(certificates.filter { $0.certificateContent != nil }.count) 张带内容")
+        return certificates
     }
 
     /// 提交 CSR，返回新生成的开发证书（含 DER 内容）。
@@ -258,28 +258,6 @@ actor DeveloperServicesClient {
 
     // MARK: - v1 JSON:API 请求（证书列表）
 
-    private func sendServicesRequest(path: String,
-                                     parameters: [String: String],
-                                     teamID: String?,
-                                     methodOverride: String) async throws -> Data {
-        guard let url = URL(string: "\(ProtocolConstants.servicesBase)\(path)?clientId=\(ProtocolConstants.clientID)") else {
-            throw AppleAuthError.network("无效地址 \(path)")
-        }
-        let body = try await makeBody(parameters: parameters, teamID: teamID)
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 30
-        request.httpBody = try PropertyListSerialization.data(fromPropertyList: body, format: .xml, options: 0)
-        request.setValue("application/vnd.api+json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Xcode", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/vnd.api+json", forHTTPHeaderField: "Accept")
-        request.setValue(methodOverride, forHTTPHeaderField: "X-HTTP-Method-Override")
-        try await applyDeveloperHeaders(to: &request)
-
-        let (data, _) = try await send(request)
-        return data
-    }
 
     // MARK: - 公共构造
 
