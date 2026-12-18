@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 
@@ -56,7 +57,10 @@ final class SigningIdentityService {
         let keyTag = "com.loopsign.signing.\(appleID)"
         let (key, keyPEM) = try CSRBuilder.loadOrCreateKey(tag: keyTag, label: "LoopSign ID签密钥")
         let csr = try CSRBuilder.makeCSR(privateKey: key, commonName: "LoopSign \(appleID)")
-        let certificate = try await developer.submitCSR(teamID: teamID, csrPEM: csr, machineName: "LoopSign")
+        let certificate = try await developer.submitCSR(teamID: teamID,
+                                                        csrPEM: csr,
+                                                        machineId: Self.stableMachineID(appleID: appleID, teamID: teamID),
+                                                        machineName: "LoopSign")
         guard let der = certificate.certificateContent else { throw IdentityError.certificateMissing }
 
         let identity = SigningIdentity(appleID: appleID,
@@ -65,10 +69,11 @@ final class SigningIdentityService {
                                        certificatePEM: Self.pem(der, title: "CERTIFICATE"),
                                        expirationDate: certificate.expirationDate,
                                        keyTag: keyTag)
-        if let data = try? JSONEncoder().encode(identity) {
-            try? KeychainStore.set(data, service: keychainService, account: "identity.\(appleID)")
-        }
-        try? KeychainStore.set(Data(keyPEM.utf8), service: keychainService, account: "key.\(appleID)")
+        // 保存失败必须抛错：静默吞掉会让下一次 ensureIdentity 再提交 CSR
+        // 新建一张证书，反复重试烧光免费账号的证书名额。
+        let data = try JSONEncoder().encode(identity)
+        try KeychainStore.set(data, service: keychainService, account: "identity.\(appleID)")
+        try KeychainStore.set(Data(keyPEM.utf8), service: keychainService, account: "key.\(appleID)")
         lastError = nil
         return identity
     }
@@ -77,6 +82,19 @@ final class SigningIdentityService {
         KeychainStore.delete(service: keychainService, account: "identity.\(appleID)")
         KeychainStore.delete(service: keychainService, account: "key.\(appleID)")
         CSRBuilder.deleteKey(tag: "com.loopsign.signing.\(appleID)")
+    }
+
+    /// 同一 Apple ID + 团队固定不变的 machineId（SHA256 前 16 字节拼 UUID）。
+    nonisolated static func stableMachineID(appleID: String, teamID: String) -> String {
+        let digest = SHA256.hash(data: Data("LoopSign|\(appleID.lowercased())|\(teamID)".utf8))
+        var bytes = Array(digest.prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x40
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        let uuid = UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3],
+                               bytes[4], bytes[5], bytes[6], bytes[7],
+                               bytes[8], bytes[9], bytes[10], bytes[11],
+                               bytes[12], bytes[13], bytes[14], bytes[15]))
+        return uuid.uuidString
     }
 
     private static func pem(_ der: Data, title: String) -> String {

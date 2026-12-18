@@ -139,16 +139,27 @@ actor DeveloperServicesClient {
     }
 
     /// 提交 CSR，返回新生成的开发证书（含 DER 内容）。
-    func submitCSR(teamID: String, csrPEM: String, machineName: String) async throws -> DeveloperCertificate {
+    /// machineId 必须稳定（同一 ID+团队固定）：随机 machineId 会让每次提交都被
+    /// Apple 当作新机器，证书名额更快耗尽（2026-12-18 0.1.27 首装前审计）。
+    /// 响应缺证书内容时回退到证书列表按序列号/machineName 找回。
+    func submitCSR(teamID: String, csrPEM: String, machineId: String, machineName: String) async throws -> DeveloperCertificate {
         let response = try await post(action: "ios/submitDevelopmentCSR.action",
                                       parameters: ["csrContent": csrPEM,
-                                                   "machineId": UUID().uuidString,
+                                                   "machineId": machineId,
                                                    "machineName": machineName],
                                       teamID: teamID)
         let entry = (response["certRequest"] as? [String: Any]) ?? response
         let attributes = entry["attributes"] as? [String: Any] ?? entry
         guard let content = Self.certificateContent(from: attributes) else {
-            throw AppleAuthError.protocolError("submitDevelopmentCSR 响应缺少证书内容")
+            let serial = (attributes["serialNumber"] as? String) ?? (attributes["serialNum"] as? String) ?? ""
+            AppLog.warn("devservices", "submitDevelopmentCSR 响应缺少证书内容，回退证书列表查找（serial \(serial)）")
+            let certificates = try await listCertificates(teamID: teamID)
+            let match = certificates.first { !serial.isEmpty && $0.serialNumber == serial }
+                ?? certificates.first { $0.machineName == machineName && $0.certificateContent != nil }
+            guard let match, match.certificateContent != nil else {
+                throw AppleAuthError.protocolError("submitDevelopmentCSR 响应缺少证书内容，证书列表中也未找到")
+            }
+            return match
         }
         let serial = (attributes["serialNumber"] as? String) ?? (attributes["serialNum"] as? String) ?? ""
         return DeveloperCertificate(name: attributes["name"] as? String ?? "LoopSign Certificate",

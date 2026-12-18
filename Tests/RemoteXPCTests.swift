@@ -85,9 +85,16 @@ final class RemoteXPCTests: XCTestCase {
         XCTAssertEqual(udid, "00008150-001E2C3D4E5F6A7B")
     }
 
-    func testNormalizeUDID() {
-        XCTAssertEqual(IdeviceInstaller.normalizeUDID("00008150-001E-2C3D-4E5F-6A7B8C9D0E1F"), "00008150-001E2C3D4E5F6A7B")
-        XCTAssertEqual(IdeviceInstaller.normalizeUDID("00008150-001E2C3D4E5F6A7B"), "00008150-001E2C3D4E5F6A7B")
+    func testUDIDValidation() {
+        // 现代 UDID（8-16）与旧式 40 位十六进制有效。
+        XCTAssertTrue(PairingStore.isValidUDID("00008140-001C5CC23668801C"))
+        XCTAssertTrue(PairingStore.isValidUDID("00008150001E2C3D4E5F6A7B8C9D0E1F2A3B4C5D"))
+        // RSD 握手 UUID（8-4-4-4-12）不是 UDID：2026-12-18 真机证伪 C-10，
+        // 握手 UUID 9A259B67-… 与真 UDID 00008140-… 无关，误记会毒化注册设备。
+        XCTAssertFalse(PairingStore.isValidUDID("9A259B67-91D6-4BD2-B833-54299CF998CE"))
+        XCTAssertFalse(PairingStore.isValidUDID(""))
+        XCTAssertFalse(PairingStore.isValidUDID("00008140-001C5CC23668801"))
+        XCTAssertFalse(PairingStore.isValidUDID("ZZZZZZZZ-001C5CC23668801C"))
     }
 
     // Fake RSD server: speaks HTTP/2 + XPC enough for the handshake.

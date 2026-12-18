@@ -69,52 +69,34 @@ final class IdeviceInstaller: InstallService {
         }
     }
 
-    /// 设备 UDID：配对文件里有就直接用；本机配对材料不含 udid 时，
-    /// 开一次 RSD 会话从握手 UUID 学到并写回配对文件（之后不再开会话）。
-    /// 签名准备（注册设备）依赖它，M2f 前这条路会因 udid 为空直接失败。
+    /// 设备 UDID：配对文件里有 UDID 形式的值就直接用；没有（本机配对材料
+    /// 不含 udid）时开一次 RSD 会话经 lockdown 读 UniqueDeviceID 并写回
+    /// 配对文件（之后不再开会话）。签名准备（注册设备）依赖它。
     func deviceUDID() async throws -> String {
-        if let udid = pairing.info?.udid, !udid.isEmpty { return udid }
+        // 只认 UDID 形式的已记录值：握手 UUID 曾被误记为 UDID（C-10 已证伪，
+        // 2026-12-18 真机：握手 UUID 9A259B67-… 与 UDID 00008140-… 无关），
+        // 误记值不能直接拿去注册设备，须重新走 lockdown 读取自愈。
+        if let udid = pairing.info?.udid, PairingStore.isValidUDID(udid) { return udid }
         guard vpn.status == .connected else { throw InstallError.loopbackNotConnected }
         guard let material = pairing.material else { throw InstallError.pairingMissing }
         do {
             let session = try await RSDInstallSession.connect(material: material)
             defer { session.close() }
-            // UDID 以 lockdown UniqueDeviceID 为准；RSD 握手 UUID 只是隧道
-            // 身份标识。lockdown 读取失败时退回握手 UUID 并归一化为 UDID 形式，
-            // 两条路径都把原始值打进日志，注册设备结果可直接验证。
+            // UDID 以 lockdown UniqueDeviceID 为唯一权威来源；RSD 握手 UUID
+            // 只是隧道身份标识，不能推导 UDID。lockdown 读取失败直接报错，
+            // 不再用握手 UUID 拼造 UDID（拼造值会注册到不存在的设备上）。
             do {
                 let udid = try await session.deviceUDID()
                 AppLog.info("install", "lockdown 读取 UDID 成功：\(udid)（握手 UUID \(session.handshake.uuid)）")
                 pairing.recordDeviceUDID(udid)
                 return udid
             } catch {
-                AppLog.warn("install", "lockdown 读取 UDID 失败（\(error.localizedDescription)），退回握手 UUID")
-                let uuid = session.handshake.uuid
-                guard !uuid.isEmpty else {
-                    throw InstallError.protocolError("RSD 握手未返回设备 UUID")
-                }
-                let udid = Self.normalizeUDID(uuid)
-                AppLog.info("install", "握手 UUID 归一化 UDID：\(udid)（原始 \(uuid)）")
-                pairing.recordDeviceUDID(udid)
-                return udid
+                AppLog.warn("install", "lockdown 读取 UDID 失败（\(error.localizedDescription)）")
+                throw InstallError.protocolError("lockdown 读取 UDID 失败：\(error.localizedDescription)")
             }
         } catch {
             throw Self.mapError(error)
         }
-    }
-
-    /// UUID 形式（8-4-4-4-12）转现代 UDID 形式（8-16）：去连字符取前 24 位
-    /// 十六进制，第八位后加连字符。已是 UDID 形式或旧式 40 位时原样返回。
-    nonisolated static func normalizeUDID(_ value: String) -> String {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hex = trimmed.replacingOccurrences(of: "-", with: "")
-        let isHex = hex.allSatisfy { $0.isHexDigit }
-        if isHex, hex.count == 32 {
-            let head = hex.prefix(8)
-            let tail = hex.dropFirst(8).prefix(16)
-            return "\(head)-\(tail)"
-        }
-        return trimmed
     }
 
     /// 链路自检：走完整条链到 RSD 服务发现，报告服务数与关键服务是否齐全。
@@ -128,7 +110,8 @@ final class IdeviceInstaller: InstallService {
         do {
             let session = try await RSDInstallSession.connect(material: material)
             defer { session.close() }
-            pairing.recordDeviceUDID(session.handshake.uuid)
+            // 探测只报告链路状态，不记录 UDID：握手 UUID 不是 UDID（C-10 已证伪），
+            // 在此写入会覆盖 lockdown 读到的真 UDID，令注册设备拿错标识。
             let services = session.handshake.services
             let hasAFC = services[RSDInstallSession.afcServiceName] != nil
             let hasInst = services[RSDInstallSession.installationProxyServiceName] != nil

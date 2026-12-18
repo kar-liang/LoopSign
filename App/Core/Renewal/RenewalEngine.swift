@@ -207,6 +207,26 @@ final class RenewalEngine {
         }
     }
 
+    /// 描述文件校验：过期 / 不覆盖 Bundle ID / 未包含签名证书返回问题描述，合格返回 nil。
+    /// 证书不在描述文件里时 zsign 能签但 installd 会拒绝，须在签名准备阶段拦下。
+    nonisolated static func profileProblem(_ profile: ProvisioningProfile, bundleID: String, certificateDER: Data?) -> String? {
+        if profile.isExpired { return "下载到的描述文件已过期" }
+        if !profile.covers(bundleID: bundleID) { return "描述文件不覆盖 \(bundleID)" }
+        if let certificateDER, !profile.containsCertificate(der: certificateDER) {
+            return "描述文件未包含签名证书"
+        }
+        return nil
+    }
+
+    /// PEM 证书转 DER（校验描述文件包含关系用）。
+    nonisolated static func der(fromPEM pem: String) -> Data? {
+        let body = pem
+            .components(separatedBy: .newlines)
+            .filter { !$0.hasPrefix("-----") }
+            .joined()
+        return Data(base64Encoded: body, options: .ignoreUnknownCharacters)
+    }
+
     /// App ID 选择：通配优先（覆盖所有 Bundle ID、零名额消耗），其次精确匹配本 App。
     nonisolated static func selectAppID(from appIDs: [AppIDRecord], bundleID: String) -> AppIDRecord? {
         if let wildcard = appIDs.first(where: { $0.identifier == "*" || $0.identifier.hasSuffix(".*") }) {
@@ -253,14 +273,23 @@ final class RenewalEngine {
         let identity = try await identities.ensureIdentity(appleID: appleID, teamID: teamID, developer: developer)
         guard let keyPEM = identities.privateKeyPEM(appleID: appleID) else { throw IdentityError.keyMissing }
 
-        // 4. 下载并校验描述文件
+        // 4. 下载并校验描述文件。新建 App ID / 新证书后 Apple 生成描述文件
+        // 可能有短暂延迟（不覆盖 Bundle ID 或未包含新证书）：校验不过时
+        // 等 3 秒重下载一次（触发重新生成），仍不过才报错。
+        // 2026-12-18 0.1.27 首装前审计。
         AppLog.info("renewal", "签名准备：下载描述文件")
         progress = Progress(recordID: progress?.recordID, appName: progress?.appName ?? "", phase: .refreshingProfile, detail: "下载描述文件")
-        let profile = try await developer.downloadProfile(teamID: teamID, appIDID: appID.appIDID)
-        guard !profile.isExpired else { throw AppleAuthError.protocolError("下载到的描述文件已过期") }
-        guard profile.covers(bundleID: bundleID) else {
-            throw AppleAuthError.protocolError("描述文件不覆盖 \(bundleID)")
+        let certificateDER = Self.der(fromPEM: identity.certificatePEM)
+        var profile = try await developer.downloadProfile(teamID: teamID, appIDID: appID.appIDID)
+        if let problem = Self.profileProblem(profile, bundleID: bundleID, certificateDER: certificateDER) {
+            AppLog.warn("renewal", "签名准备：描述文件校验未过（\(problem)），3 秒后重新下载")
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+            profile = try await developer.downloadProfile(teamID: teamID, appIDID: appID.appIDID)
+            if let problem = Self.profileProblem(profile, bundleID: bundleID, certificateDER: certificateDER) {
+                throw AppleAuthError.protocolError("描述文件校验未过：\(problem)。稍后重试通常可自愈（Apple 生成延迟）。")
+            }
         }
+        AppLog.info("renewal", "签名准备：描述文件就绪（覆盖 \(bundleID)，含签名证书）")
 
         // 5. zsign 重签名
         progress = Progress(recordID: progress?.recordID, appName: progress?.appName ?? "", phase: .signing, detail: "zsign 重签名")
