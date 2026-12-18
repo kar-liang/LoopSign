@@ -73,11 +73,13 @@ final class PipeStream: ByteStream, @unchecked Sendable {
 
     func close() {
         lock.lock()
+        let alreadyClosed = closed
         closed = true
         let pending = waiters
         waiters = []
         lock.unlock()
         for waiter in pending { waiter.continuation.resume(throwing: ByteStreamError.closed) }
+        if !alreadyClosed { peer?.close() }
     }
 }
 
@@ -145,8 +147,11 @@ final class PairableHostTests: XCTestCase {
         try await sendTLV(PairSetupCrypto.buildM1())
         print("trace: recv M2")
         let m2 = try await recvTLV()
+        print("trace: M2 received")
         let (salt, publicKeyB) = try PairSetupCrypto.parseM2(m2)
+        print("trace: wait pin")
         let pin = try await pinBox.wait()
+        print("trace: pin ready, SRP process")
         let session = try XCTUnwrap(PairSetupCrypto.SRPSession())
         let publicKeyA = try session.begin()
         let (proof, sessionKey) = try session.process(salt: salt, serverPublicKey: publicKeyB, pin: pin)

@@ -129,6 +129,7 @@ final class PairableHost {
                         pinCallback: @escaping @Sendable (String) -> Void) async throws -> PairSetupCrypto.PeerRecord {
         try await responderHandshake(stream: stream)
 
+        print("responder: recv M1")
         let m1 = try await recvPairingTLV(stream: stream)
         let m1Items = try TLV8.decode(m1)
         guard TLV8.value(m1Items, tag: .state)?.first == 0x01 else { throw HostError.unexpectedState }
@@ -139,12 +140,15 @@ final class PairableHost {
         var salt = Data(count: 16)
         _ = salt.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }
         let pin = String(format: "%06d", Int.random(in: 0..<1_000_000))
+        print("responder: SRP begin")
         let publicKeyB = try server.begin(salt: salt, pin: pin)
         pinCallback(pin)
         AppLog.info("install", "pair-setup M1 收到，配对码已显示，等待用户在设置输码")
+        print("responder: send M2")
         try await sendPairingTLV(stream: stream,
                                  tlv: PairSetupCrypto.buildResponderM2(salt: salt, publicKeyB: publicKeyB))
 
+        print("responder: recv M3")
         let m3 = try await recvPairingTLV(stream: stream)
         let (publicKeyA, clientProof) = try PairSetupCrypto.parseResponderM3(m3)
         let sessionKey: Data
@@ -158,6 +162,7 @@ final class PairableHost {
         }
         AppLog.info("install", "pair-setup SRP 完成（responder）")
 
+        print("responder: recv M5")
         let m5 = try await recvPairingTLV(stream: stream)
         let peer = try PairSetupCrypto.parseResponderM5(m5, sessionKey: sessionKey)
         let m6 = try PairSetupCrypto.buildResponderM6(
