@@ -328,7 +328,7 @@ struct SettingsView: View {
                 let localAddr = try UserspaceTCP.parseIPv6(info.clientAddress)
                 let remoteAddr = try UserspaceTCP.parseIPv6(info.serverAddress)
                 let adapter = TunnelTCPAdapter(stream: tls, localAddress: localAddr, remoteAddress: remoteAddr, mtu: info.mtu)
-                let rsdConn = try await adapter.connect(port: info.serverRSDPort)
+                let rsdConn = try await adapter.connect(port: UInt16(clamping: info.serverRSDPort))
                 selfTestLines.append("RSD 端口 TCP 连接成功（用户态 TCP）")
                 AppLog.info("install", "RSD 端口 TCP 连接成功：\(info.serverAddress):\(info.serverRSDPort)")
                 let probe = try? await withThrowingTaskGroup(of: Data.self) { group in
