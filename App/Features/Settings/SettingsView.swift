@@ -313,6 +313,18 @@ struct SettingsView: View {
                 let port = try await client.createListener()
                 selfTestLines.append("createListener 成功：隧道端口 \(port)")
                 selfTestLines.append("M2b 自检通过 ✅")
+
+                guard let psk = client.encryptionKey else {
+                    throw PairingError.material("pair-verify 后缺少隧道 PSK")
+                }
+                selfTestLines.append("TLS-PSK 连接隧道端口 \(port) …")
+                let tunnelStream = try await NWByteStream.connect(host: LoopbackConstants.gateway, port: port)
+                let tls = try await TLSPSKStream.handshake(over: tunnelStream, psk: psk)
+                selfTestLines.append("TLS-PSK 握手成功\(tls.serverFinishedVerified ? "（Finished 已校验）" : "（Finished 不一致，已记录）")")
+                let info = try await CDTunnel.handshake(over: tls)
+                selfTestLines.append("CDTunnel 握手成功：本机 \(info.clientAddress)，服务端 \(info.serverAddress)，RSD 端口 \(info.serverRSDPort)，MTU \(info.mtu)")
+                tls.close()
+                selfTestLines.append("M2c 自检通过 ✅")
             } catch {
                 selfTestLines.append("失败：\(error.localizedDescription)")
                 AppLog.error("install", "安装链路自检失败：\(error.localizedDescription)")
