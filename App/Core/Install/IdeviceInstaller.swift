@@ -79,15 +79,42 @@ final class IdeviceInstaller: InstallService {
         do {
             let session = try await RSDInstallSession.connect(material: material)
             defer { session.close() }
-            let uuid = session.handshake.uuid
-            guard !uuid.isEmpty else {
-                throw InstallError.protocolError("RSD 握手未返回设备 UUID")
+            // UDID 以 lockdown UniqueDeviceID 为准；RSD 握手 UUID 只是隧道
+            // 身份标识。lockdown 读取失败时退回握手 UUID 并归一化为 UDID 形式，
+            // 两条路径都把原始值打进日志，注册设备结果可直接验证。
+            do {
+                let udid = try await session.deviceUDID()
+                AppLog.info("install", "lockdown 读取 UDID 成功：\(udid)（握手 UUID \(session.handshake.uuid)）")
+                pairing.recordDeviceUDID(udid)
+                return udid
+            } catch {
+                AppLog.warn("install", "lockdown 读取 UDID 失败（\(error.localizedDescription)），退回握手 UUID")
+                let uuid = session.handshake.uuid
+                guard !uuid.isEmpty else {
+                    throw InstallError.protocolError("RSD 握手未返回设备 UUID")
+                }
+                let udid = Self.normalizeUDID(uuid)
+                AppLog.info("install", "握手 UUID 归一化 UDID：\(udid)（原始 \(uuid)）")
+                pairing.recordDeviceUDID(udid)
+                return udid
             }
-            pairing.recordDeviceUDID(uuid)
-            return uuid
         } catch {
             throw Self.mapError(error)
         }
+    }
+
+    /// UUID 形式（8-4-4-4-12）转现代 UDID 形式（8-16）：去连字符取前 24 位
+    /// 十六进制，第八位后加连字符。已是 UDID 形式或旧式 40 位时原样返回。
+    static func normalizeUDID(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hex = trimmed.replacingOccurrences(of: "-", with: "")
+        let isHex = hex.allSatisfy { $0.isHexDigit }
+        if isHex, hex.count == 32 {
+            let head = hex.prefix(8)
+            let tail = hex.dropFirst(8).prefix(16)
+            return "\(head)-\(tail)"
+        }
+        return trimmed
     }
 
     /// 链路自检：走完整条链到 RSD 服务发现，报告服务数与关键服务是否齐全。

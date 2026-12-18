@@ -64,6 +64,32 @@ final class RemoteXPCTests: XCTestCase {
         serverTask.cancel()
     }
 
+    func testUUIDObjectAsString() {
+        let uuid = UUID(uuidString: "00008150-001E-2C3D-4E5F-6A7B8C9D0E1F")!
+        XCTAssertEqual(RemoteXPC.Object.uuid(uuid).asString, "00008150-001E-2C3D-4E5F-6A7B8C9D0E1F")
+    }
+
+    func testLockdownGetUDID() async throws {
+        let pair = FakeStreamPair()
+        let serverTask = Task {
+            let query = try await RSDServiceConnection.readPlist(over: pair.server)
+            XCTAssertEqual(query["Request"] as? String, "QueryType")
+            try await RSDServiceConnection.sendPlist(["Type": "com.apple.mobile.lockdown"], over: pair.server)
+            let get = try await RSDServiceConnection.readPlist(over: pair.server)
+            XCTAssertEqual(get["Request"] as? String, "GetValue")
+            XCTAssertEqual(get["Key"] as? String, "UniqueDeviceID")
+            try await RSDServiceConnection.sendPlist(["Value": "00008150-001E2C3D4E5F6A7B"], over: pair.server)
+        }
+        let udid = try await LockdownClient.deviceUDID(over: pair.client)
+        serverTask.cancel()
+        XCTAssertEqual(udid, "00008150-001E2C3D4E5F6A7B")
+    }
+
+    func testNormalizeUDID() {
+        XCTAssertEqual(IdeviceInstaller.normalizeUDID("00008150-001E-2C3D-4E5F-6A7B8C9D0E1F"), "00008150-001E2C3D4E5F6A7B")
+        XCTAssertEqual(IdeviceInstaller.normalizeUDID("00008150-001E2C3D4E5F6A7B"), "00008150-001E2C3D4E5F6A7B")
+    }
+
     // Fake RSD server: speaks HTTP/2 + XPC enough for the handshake.
     func testRSDHandshakeAgainstFakeServer() async throws {
         let pair = FakeStreamPair()

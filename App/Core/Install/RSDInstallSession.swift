@@ -11,6 +11,7 @@ final class RSDInstallSession: @unchecked Sendable {
 
     static let afcServiceName = "com.apple.afc.shim.remote"
     static let installationProxyServiceName = "com.apple.mobile.installation_proxy.shim.remote"
+    static let lockdownServiceName = "com.apple.mobile.lockdown.remote.trusted"
 
     let handshake: RSDHandshake
 
@@ -75,6 +76,14 @@ final class RSDInstallSession: @unchecked Sendable {
             throw RemoteXPC.XPCError.serviceNotFound(name)
         }
         return try await adapter.connect(port: service.port)
+    }
+
+    /// 经 lockdown 服务读取设备 UDID（UniqueDeviceID）。
+    func deviceUDID() async throws -> String {
+        let stream = try await serviceStream(named: Self.lockdownServiceName)
+        defer { stream.close() }
+        try await RSDServiceConnection.checkin(over: stream)
+        return try await LockdownClient.deviceUDID(over: stream)
     }
 
     func close() {
