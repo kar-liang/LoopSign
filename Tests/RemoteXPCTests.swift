@@ -39,13 +39,38 @@ final class RemoteXPCTests: XCTestCase {
         XCTAssertEqual(op, AFC.Opcode.makeDir.rawValue)
     }
 
+    func testMessageOversizedBodyRejected() throws {
+        var header = Data()
+        header.appendLE(UInt32(0x29b00b92))
+        header.appendLE(UInt32(0x101))
+        header.appendLE(UInt64.max) // 损坏的 bodyLen 不能让 Int 转换陷阱
+        header.appendLE(UInt64(1))
+        XCTAssertThrowsError(try RemoteXPC.decodeMessage(header))
+    }
+
+    func testCheckinEnableSSLRejected() async throws {
+        let pair = FakeStreamPair()
+        let serverTask = Task {
+            _ = try await RSDServiceConnection.readPlist(over: pair.server)
+            try await RSDServiceConnection.sendPlist(["Request": "RSDCheckin"], over: pair.server)
+            try await RSDServiceConnection.sendPlist(["Request": "StartService", "EnableSSL": true], over: pair.server)
+        }
+        do {
+            try await RSDServiceConnection.checkin(over: pair.client)
+            XCTFail("EnableSSL=true 时 checkin 应明确失败")
+        } catch let error as RemoteXPC.XPCError {
+            guard case .checkinFailed = error else { throw error }
+        }
+        serverTask.cancel()
+    }
+
     // Fake RSD server: speaks HTTP/2 + XPC enough for the handshake.
     func testRSDHandshakeAgainstFakeServer() async throws {
         let pair = FakeStreamPair()
         let serverTask = Task {
             try await Self.runFakeRSDServer(stream: pair.server)
         }
-        let handshake = try await RSDHandshake.perform(stream: pair.client, handshakeUUID: UUID())
+        let handshake = try await RSDHandshake.perform(stream: pair.client)
         serverTask.cancel()
         XCTAssertEqual(handshake.protocolVersion, 7)
         XCTAssertEqual(handshake.services["com.apple.afc.shim.remote"]?.port, 12345)
@@ -53,13 +78,14 @@ final class RemoteXPCTests: XCTestCase {
     }
 
     private static func runFakeRSDServer(stream: ByteStream) async throws {
-        // Read client preface (24 bytes) + frames until device handshake arrives on stream 1.
+        // Read client preface (24 bytes) + frames until the 0x201 root message
+        // arrives (idevice order: empty dict, then 0x201, then stream 3 init).
         _ = try await stream.readExact(24)
         // Send our SETTINGS (MaxConcurrentStreams=100).
         try await stream.write(Data([0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 100]))
         var rootBuffer = Data()
-        var sawDeviceHandshake = false
-        while !sawDeviceHandshake {
+        var sawInitFlags = false
+        while !sawInitFlags {
             let header = try await stream.readExact(9)
             let b = header.startIndex
             let len = Int(header[b]) << 16 | Int(header[b + 1]) << 8 | Int(header[b + 2])
@@ -68,10 +94,11 @@ final class RemoteXPCTests: XCTestCase {
             let payload = try await stream.readExact(len)
             if type == 0x00, sid == 1 {
                 rootBuffer.append(payload)
-                if let (msg, consumed) = try RemoteXPC.decodeMessage(rootBuffer) {
+                while let (msg, consumed) = try RemoteXPC.decodeMessage(rootBuffer) {
                     rootBuffer.removeFirst(consumed)
-                    if msg.object?.value(forKey: "MessageType")?.asString == "Handshake" {
-                        sawDeviceHandshake = true
+                    rootBuffer = Data(rootBuffer)
+                    if msg.flags == 0x201 {
+                        sawInitFlags = true
                     }
                 }
             }
@@ -93,12 +120,18 @@ final class RemoteXPCTests: XCTestCase {
             ])),
         ])
         let msg = RemoteXPC.encodeMessage(flags: 0x101, object: root, messageId: 1)
-        var frame = Data()
-        frame.append(UInt8((msg.count >> 16) & 0xFF)); frame.append(UInt8((msg.count >> 8) & 0xFF)); frame.append(UInt8(msg.count & 0xFF))
-        frame.append(0x00); frame.append(0x00)
-        frame.append(contentsOf: [0, 0, 0, 1])
-        frame.append(msg)
-        try await stream.write(frame)
+        func dataFrame(_ payload: Data) -> Data {
+            var frame = Data()
+            frame.append(UInt8((payload.count >> 16) & 0xFF)); frame.append(UInt8((payload.count >> 8) & 0xFF)); frame.append(UInt8(payload.count & 0xFF))
+            frame.append(0x00); frame.append(0x00)
+            frame.append(contentsOf: [0, 0, 0, 1])
+            frame.append(payload)
+            return frame
+        }
+        // Split across two DATA frames to exercise client-side reassembly.
+        let split = msg.count / 2
+        try await stream.write(dataFrame(Data(msg.prefix(split))))
+        try await stream.write(dataFrame(Data(msg.dropFirst(split))))
     }
 }
 

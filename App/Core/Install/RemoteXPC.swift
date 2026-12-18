@@ -272,7 +272,9 @@ enum RemoteXPC {
         func le32(_ o: Int) -> UInt32 { UInt32(data[b + o]) | UInt32(data[b + o + 1]) << 8 | UInt32(data[b + o + 2]) << 16 | UInt32(data[b + o + 3]) << 24 }
         func le64(_ o: Int) -> UInt64 { (0..<8).reduce(UInt64(0)) { $0 | UInt64(data[b + o + $1]) << (8 * $1) } }
         guard le32(0) == 0x29b00b92 else { throw XPCError.malformed("XPC 消息魔数错误") }
-        let bodyLen = Int(le64(8))
+        let rawBodyLen = le64(8)
+        guard rawBodyLen <= 64 * 1024 * 1024 else { throw XPCError.malformed("XPC 消息体过大 \(rawBodyLen)") }
+        let bodyLen = Int(rawBodyLen)
         guard data.count >= 24 + bodyLen else { return nil }
         let object = bodyLen > 0 ? try decodeObject(Data(data[(b + 24)..<(b + 24 + bodyLen)])) : nil
         return (Message(flags: le32(4), object: object, messageId: le64(16)), 24 + bodyLen)
@@ -372,6 +374,8 @@ final class HTTP2Client: @unchecked Sendable {
             if recvBuffer.count >= 9 {
                 let b = recvBuffer.startIndex
                 let len = Int(recvBuffer[b]) << 16 | Int(recvBuffer[b + 1]) << 8 | Int(recvBuffer[b + 2])
+                // 设备帧不超过我们声明的默认上限量级；超大长度只可能是流失步，快速失败而不是等满 16MB。
+                guard len <= 1024 * 1024 else { throw RemoteXPC.XPCError.malformed("HTTP/2 帧过大 \(len)，流可能已失步") }
                 if recvBuffer.count >= 9 + len {
                     let type = recvBuffer[b + 3]
                     let flags = recvBuffer[b + 4]
@@ -412,8 +416,16 @@ final class HTTP2Client: @unchecked Sendable {
             if streamId == 0 { connSendWindow += Int64(inc) }
             else { streamSendWindows[streamId] = streamWindow(streamId) + Int64(inc) }
         case 0x00: // DATA
-            cache[streamId, default: []].append(payload)
+            var data = payload
+            if flags & 0x08 != 0 { // PADDED：首字节是填充长度，尾部填充不属于数据
+                guard let padLen = data.first.map(Int.init), padLen + 1 <= data.count else {
+                    throw RemoteXPC.XPCError.malformed("HTTP/2 DATA 填充长度异常")
+                }
+                data = Data(data.dropFirst().dropLast(padLen))
+            }
+            cache[streamId, default: []].append(data)
             if !payload.isEmpty {
+                // 流控按帧载荷（含填充）计，补窗用原始长度。
                 try await windowUpdate(increment: UInt32(payload.count), streamId: 0)
                 try await windowUpdate(increment: UInt32(payload.count), streamId: streamId)
             }
@@ -454,27 +466,14 @@ final class RemoteXPCClient: @unchecked Sendable {
     }
 
     func doHandshake() async throws {
+        // 顺序严格对齐 idevice xpc/mod.rs do_handshake：空字典 → 0x201 → 开回复流 → InitHandshake。
         try await h2.sendSettings()
         try await h2.windowUpdate(increment: 983041, streamId: 0)
         try await h2.openStream(1)
         try await sendRoot(flags: 0x00000001, object: .dictionary([]))
+        try await sendRoot(flags: 0x201, object: nil)
         try await h2.openStream(3)
         try await sendReply(flags: 0x00400000 | 0x00000001, object: nil)
-        try await sendRoot(flags: 0x201, object: nil)
-    }
-
-    func sendDeviceHandshake(uuid: UUID) async throws {
-        let msg: RemoteXPC.Object = .dictionary([
-            ("MessageType", .string("Handshake")),
-            ("MessagingProtocolVersion", .uint64(7)),
-            ("UUID", .uuid(uuid)),
-            ("Properties", .dictionary([
-                ("RemoteXPCVersionFlags", .uint64(0x0100_0000_0000_0006)),
-                ("SensitivePropertiesVisible", .bool(true)),
-            ])),
-            ("Services", .dictionary([])),
-        ])
-        try await sendRoot(flags: 0x00000100 | 0x00000001, object: msg)
     }
 
     private func sendRoot(flags: UInt32, object: RemoteXPC.Object?) async throws {
@@ -515,11 +514,13 @@ struct RSDHandshake {
     var protocolVersion: Int64
     var uuid: String
 
-    static func perform(stream: ByteStream, handshakeUUID: UUID) async throws -> RSDHandshake {
-        let client = try await RemoteXPCClient.connect(stream: stream)
-        try await client.doHandshake()
-        try await client.sendDeviceHandshake(uuid: handshakeUUID)
-        let root = try await client.recvRoot()
+    static func perform(stream: ByteStream) async throws -> RSDHandshake {
+        // 对齐 idevice services/rsd.rs：do_handshake 后直接读根消息，不发客户端握手字典。
+        let root = try await withStreamTimeout(30, stream: stream, label: "RSD 握手") {
+            let client = try await RemoteXPCClient.connect(stream: stream)
+            try await client.doHandshake()
+            return try await client.recvRoot()
+        }
         guard let servicesObj = root.value(forKey: "Services"),
               case .dictionary(let serviceEntries) = servicesObj else {
             throw RemoteXPC.XPCError.malformed("RSD 握手缺 Services")
@@ -541,14 +542,22 @@ struct RSDHandshake {
 
 enum RSDServiceConnection {
     static func checkin(over stream: ByteStream, label: String = "") async throws {
-        try await sendPlist(["Label": label, "ProtocolVersion": "2", "Request": "RSDCheckin"], over: stream)
-        let first = try await readPlist(over: stream)
-        guard (first["Request"] as? String) == "RSDCheckin" else {
-            throw RemoteXPC.XPCError.checkinFailed("首个响应不是 RSDCheckin")
-        }
-        let second = try await readPlist(over: stream)
-        guard (second["Request"] as? String) == "StartService" else {
-            throw RemoteXPC.XPCError.checkinFailed("第二个响应不是 StartService")
+        try await withStreamTimeout(30, stream: stream, label: "RSD checkin") {
+            try await sendPlist(["Label": label, "ProtocolVersion": "2", "Request": "RSDCheckin"], over: stream)
+            let first = try await readPlist(over: stream)
+            guard (first["Request"] as? String) == "RSDCheckin" else {
+                throw RemoteXPC.XPCError.checkinFailed("首个响应不是 RSDCheckin（Request=\(first["Request"] as? String ?? "缺失")，键：\(first.keys.sorted().joined(separator: ","))）")
+            }
+            let second = try await readPlist(over: stream)
+            guard (second["Request"] as? String) == "StartService" else {
+                throw RemoteXPC.XPCError.checkinFailed("第二个响应不是 StartService（Request=\(second["Request"] as? String ?? "缺失")，键：\(second.keys.sorted().joined(separator: ","))）")
+            }
+            // 隧道内 shim 服务应为明文（隧道本身已加密）；若设备要求 EnableSSL，
+            // RP 配对材料做不了 lockdown 证书升级，必须明确失败而不是拿明文硬解析。
+            if (second["EnableSSL"] as? Bool) == true {
+                AppLog.warn("install", "StartService 要求 EnableSSL，响应键：\(second.keys.sorted().joined(separator: ","))")
+                throw RemoteXPC.XPCError.checkinFailed("StartService 要求 EnableSSL，当前配对材料无法升级（响应键：\(second.keys.sorted().joined(separator: ","))）")
+            }
         }
     }
 

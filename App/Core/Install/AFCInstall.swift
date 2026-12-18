@@ -79,10 +79,17 @@ final class AFCClient: @unchecked Sendable {
     }
 
     private func readPacket() async throws -> AFC.Packet {
+        try await withStreamTimeout(30, stream: stream, label: "AFC 响应") {
+            try await self.readPacketBody()
+        }
+    }
+
+    private func readPacketBody() async throws -> AFC.Packet {
         let header = try await stream.readExact(AFC.headerLen)
         let (entireLen, headerPayloadLen, operation) = try AFC.decodeHeader(header)
-        guard headerPayloadLen >= UInt64(AFC.headerLen), entireLen >= headerPayloadLen else {
-            throw AFC.AFCError.malformed("AFC 长度字段异常")
+        guard headerPayloadLen >= UInt64(AFC.headerLen), entireLen >= headerPayloadLen,
+              entireLen <= 16 * 1024 * 1024 else {
+            throw AFC.AFCError.malformed("AFC 长度字段异常（entire=\(entireLen)，headerPayload=\(headerPayloadLen)）")
         }
         let headerPayload = try await stream.readExact(Int(headerPayloadLen) - AFC.headerLen)
         let payload = entireLen > headerPayloadLen ? try await stream.readExact(Int(entireLen - headerPayloadLen)) : Data()
@@ -110,7 +117,11 @@ final class AFCClient: @unchecked Sendable {
 
     func ensurePublicStaging() async throws {
         if await !fileExists("PublicStaging") {
-            try await makeDir("PublicStaging")
+            do {
+                try await makeDir("PublicStaging")
+            } catch AFC.AFCError.status(16) {
+                // ObjectExists：目录已存在（GetFileInfo 误报不存在时兜底），视为成功。
+            }
         }
     }
 
@@ -144,7 +155,9 @@ final class InstallationProxyClient: @unchecked Sendable {
             "Command": "Lookup",
             "ClientOptions": ["ApplicationType": "Any", "BundleIDs": bundleIds],
         ], over: stream)
-        let res = try await RSDServiceConnection.readPlist(over: stream)
+        let res = try await withStreamTimeout(30, stream: stream, label: "安装代理查询") {
+            try await RSDServiceConnection.readPlist(over: self.stream)
+        }
         if let err = res["ErrorDescription"] as? String {
             throw RemoteXPC.XPCError.installFailed(err)
         }
@@ -155,11 +168,14 @@ final class InstallationProxyClient: @unchecked Sendable {
     func install(packagePath: String, bundleId: String, progress: @escaping @Sendable (Int) -> Void) async throws {
         try await RSDServiceConnection.sendPlist([
             "Command": "Install",
-            "ClientOptions": ["CFBundleIdentifier": bundleId],
+            "ClientOptions": ["CFBundleIdentifier": bundleId, "PackageType": "Developer"],
             "PackagePath": packagePath,
         ], over: stream)
         while true {
-            let res = try await RSDServiceConnection.readPlist(over: stream)
+            // 每条进度消息 120s 无进展上限：设备持续回报进度时不会误杀。
+            let res = try await withStreamTimeout(120, stream: stream, label: "安装进度") {
+                try await RSDServiceConnection.readPlist(over: self.stream)
+            }
             if let err = res["ErrorDescription"] as? String {
                 throw RemoteXPC.XPCError.installFailed(err)
             }

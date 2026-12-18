@@ -352,9 +352,10 @@ struct SettingsView: View {
                 selfTestLines.append("M2d 自检通过 ✅")
 
                 let rsdConnection = try await adapter.connect(port: UInt16(clamping: info.serverRSDPort))
-                let handshake = try await RSDHandshake.perform(stream: rsdConnection, handshakeUUID: UUID(uuidString: pairing.material?.identifier ?? "") ?? UUID())
+                let handshake = try await RSDHandshake.perform(stream: rsdConnection)
                 selfTestLines.append("RSD 服务发现成功：\(handshake.services.count) 个服务（协议版本 \(handshake.protocolVersion)）")
                 AppLog.info("install", "RSD 服务发现成功：\(handshake.services.count) 个服务")
+                AppLog.info("install", "RSD 服务清单：\(handshake.services.keys.sorted().joined(separator: ", "))")
                 guard let afcService = handshake.services["com.apple.afc.shim.remote"] else {
                     throw RemoteXPC.XPCError.serviceNotFound("com.apple.afc.shim.remote")
                 }
