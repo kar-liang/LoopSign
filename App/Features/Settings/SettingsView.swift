@@ -328,30 +328,14 @@ struct SettingsView: View {
                 let localAddr = try UserspaceTCP.parseIPv6(info.clientAddress)
                 let remoteAddr = try UserspaceTCP.parseIPv6(info.serverAddress)
                 let adapter = TunnelTCPAdapter(stream: tls, localAddress: localAddr, remoteAddress: remoteAddr, mtu: info.mtu)
-                let rsdConn = try await adapter.connect(port: UInt16(clamping: info.serverRSDPort))
+                // 单连接流程（与 idevice 一致）：RSD 连接本身即 TCP 连通证明。
+                // 不再单独开探针连接——探针关闭会被设备 remoted 当成对端离开而拆隧道
+                // （2026-12-18 真机：服务发现后隧道被 reset，NWError 54）。
+                let rsdConnection = try await adapter.connect(port: UInt16(clamping: info.serverRSDPort))
                 selfTestLines.append("RSD 端口 TCP 连接成功（用户态 TCP）")
                 AppLog.info("install", "RSD 端口 TCP 连接成功：\(info.serverAddress):\(info.serverRSDPort)")
-                let probe = try? await withThrowingTaskGroup(of: Data.self) { group in
-                    group.addTask { try await rsdConn.readSome(max: 64) }
-                    group.addTask {
-                        try await Task.sleep(nanoseconds: 3_000_000_000)
-                        throw CancellationError()
-                    }
-                    let first = try await group.next() ?? Data()
-                    group.cancelAll()
-                    return first
-                }
-                if let probe, !probe.isEmpty {
-                    let hex = probe.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " ")
-                    selfTestLines.append("RSD 端口首包 \(probe.count) 字节：\(hex)")
-                    AppLog.info("install", "RSD 端口首包 \(probe.count) 字节：\(hex)")
-                } else {
-                    selfTestLines.append("RSD 端口暂无首包（服务端等客户端先说话，属正常）")
-                }
-                rsdConn.close()
                 selfTestLines.append("M2d 自检通过 ✅")
 
-                let rsdConnection = try await adapter.connect(port: UInt16(clamping: info.serverRSDPort))
                 let handshake = try await RSDHandshake.perform(stream: rsdConnection)
                 selfTestLines.append("RSD 服务发现成功：\(handshake.services.count) 个服务（协议版本 \(handshake.protocolVersion)）")
                 AppLog.info("install", "RSD 服务发现成功：\(handshake.services.count) 个服务")
