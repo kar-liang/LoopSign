@@ -105,7 +105,7 @@ final class IdeviceInstaller: InstallService {
 
     /// UUID 形式（8-4-4-4-12）转现代 UDID 形式（8-16）：去连字符取前 24 位
     /// 十六进制，第八位后加连字符。已是 UDID 形式或旧式 40 位时原样返回。
-    static func normalizeUDID(_ value: String) -> String {
+    nonisolated static func normalizeUDID(_ value: String) -> String {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         let hex = trimmed.replacingOccurrences(of: "-", with: "")
         let isHex = hex.allSatisfy { $0.isHexDigit }
