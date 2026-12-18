@@ -18,6 +18,7 @@ final class SignViewModel {
 
     /// 后台复制并读取外部文件，避免文件提供方或 ZIP 校验阻塞界面。
     func pickIPA(url: URL) async {
+        AppLog.info("import", "开始导入 IPA：\(url.lastPathComponent)")
         importError = nil
         resultMessage = nil
         isImporting = true
@@ -28,10 +29,12 @@ final class SignViewModel {
             let imported = try await Task.detached(priority: .userInitiated) {
                 try IPAFileImport.copyAndInspect(from: url, to: directory)
             }.value
+            AppLog.info("import", "IPA 导入成功：\(imported.fileName)")
             metadata = imported.metadata
             pickedIPAName = imported.fileName
             pickedIPAURL = imported.fileURL
         } catch {
+            AppLog.error("import", "IPA 导入失败：\(error.localizedDescription)")
             metadata = nil
             pickedIPAName = nil
             pickedIPAURL = nil

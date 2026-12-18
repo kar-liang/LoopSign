@@ -11,7 +11,6 @@ struct SignView: View {
     @State private var appleIDInput = ""
     @State private var passwordInput = ""
     @State private var codeInput = ""
-    @State private var pickerMode: DocumentPickerPresenter.Mode?
     @State private var selectedPhoneID: Int?
 
     private var viewModel: SignViewModel { model.signViewModel }
@@ -32,22 +31,22 @@ struct SignView: View {
             .padding(.bottom, 120)
         }
         .scrollIndicators(.hidden)
-        .background {
-            DocumentPickerPresenter(mode: $pickerMode) { mode, url in
-                switch mode {
-                case .ipa:
-                    Task { await viewModel.pickIPA(url: url) }
-                case .folder:
-                    Task { await folderLibrary.pickFolder(url: url) }
-                }
-            }
-            .frame(width: 0, height: 0)
-        }
         .onAppear {
             if appleIDInput.isEmpty { appleIDInput = account.account }
             Task {
                 await vpn.refresh()
                 await folderLibrary.refresh()
+            }
+        }
+    }
+
+    private func presentPicker(_ mode: DocumentPickerService.Mode) {
+        DocumentPickerService.shared.present(mode: mode) { pickedMode, url in
+            switch pickedMode {
+            case .ipa:
+                Task { await viewModel.pickIPA(url: url) }
+            case .folder:
+                Task { await folderLibrary.pickFolder(url: url) }
             }
         }
     }
@@ -310,7 +309,7 @@ struct SignView: View {
                             systemImage: "folder.badge.plus",
                             isEnabled: !viewModel.isImporting) {
                     viewModel.importError = nil
-                    pickerMode = .ipa
+                    presentPicker(.ipa)
                 }
                 if viewModel.metadata != nil {
                     GlassButton(title: "清除", systemImage: "trash") {
@@ -433,7 +432,7 @@ struct SignView: View {
             HStack(spacing: 10) {
                 GlassButton(title: folderLibrary.hasFolder ? "更换文件夹" : "选择文件夹",
                             systemImage: "folder.badge.plus") {
-                    pickerMode = .folder
+                    presentPicker(.folder)
                 }
                 if folderLibrary.hasFolder {
                     GlassButton(title: "刷新", systemImage: "arrow.clockwise", isEnabled: !folderLibrary.isLoading) {
