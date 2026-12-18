@@ -204,38 +204,50 @@ final class NWByteStream: ByteStream, @unchecked Sendable {
 }
 
 /// 给一段流操作加总超时：超时先关流打断挂起的读，再抛明确的超时错误。
-/// 模式与 TLSPSK.handshake 一致（TimeoutFlag + 任务组竞速 + 关流）。
-/// 结果经内部盒子传递，T 不必 Sendable（plist 字典含 Any）。
+/// 真竞速实现（continuation + 先到者胜）：不用任务组，因为任务组在作用域
+/// 退出时会等所有子任务结束——读若不响应取消（如测试管道流），超时也
+/// 退不出来（2026-12-18 CI：InstallFlowTests 挂死 24 分钟）。超时后
+/// 操作任务被遗弃（流已关，它最终会以错误结束，结果被丢弃）。
 func withStreamTimeout<T>(
     _ seconds: TimeInterval,
     stream: ByteStream,
     label: String,
     operation: @escaping @Sendable () async throws -> T
 ) async throws -> T {
-    let flag = TimeoutFlag()
-    let box = try await withThrowingTaskGroup(of: TimeoutResultBox<T>.self) { group in
-        group.addTask {
-            let box = TimeoutResultBox<T>()
-            box.value = try await operation()
-            return box
-        }
-        group.addTask {
-            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            flag.mark()
-            stream.close()
-            throw ByteStreamError.io("\(label)超时（\(Int(seconds))s 内未完成）")
-        }
-        defer { group.cancelAll() }
-        do {
-            return try await group.next()!
-        } catch {
-            if flag.isMarked {
-                throw ByteStreamError.io("\(label)超时（\(Int(seconds))s 内未完成）")
+    let box = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<TimeoutResultBox<T>, Error>) in
+        let gate = ResumeGate()
+        Task {
+            do {
+                let box = TimeoutResultBox<T>()
+                box.value = try await operation()
+                if gate.claim() { continuation.resume(returning: box) }
+            } catch {
+                if gate.claim() { continuation.resume(throwing: error) }
             }
-            throw error
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            if gate.claim() {
+                stream.close()
+                continuation.resume(throwing: ByteStreamError.io("\(label)超时（\(Int(seconds))s 内未完成）"))
+            }
         }
     }
     return box.value!
+}
+
+/// continuation 只恢复一次的门闩。
+final class ResumeGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if claimed { return false }
+        claimed = true
+        return true
+    }
 }
 
 /// 超时竞速的结果盒子（泛型函数内不能嵌套定义类型，故置于文件作用域）。
