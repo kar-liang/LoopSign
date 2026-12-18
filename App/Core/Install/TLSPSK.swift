@@ -236,6 +236,7 @@ enum TLSPSK {
 
     static func aesCBC(key: Data, iv: Data, data: Data, encrypt: Bool) throws -> Data {
         var out = Data(count: data.count + kCCBlockSizeAES128)
+        let outCapacity = out.count
         var outLen = 0
         let status = out.withUnsafeMutableBytes { outPtr in
             data.withUnsafeBytes { dataPtr in
@@ -247,7 +248,7 @@ enum TLSPSK {
                                 keyPtr.baseAddress, key.count,
                                 ivPtr.baseAddress,
                                 dataPtr.baseAddress, data.count,
-                                outPtr.baseAddress, out.count,
+                                outPtr.baseAddress, outCapacity,
                                 &outLen)
                     }
                 }
