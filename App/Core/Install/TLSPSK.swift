@@ -34,6 +34,7 @@ enum TLSPSK {
         case macMismatch
         case recordTooShort
         case cryptoFailed
+        case handshakeTimeout(String)
 
         var errorDescription: String? {
             switch self {
@@ -51,6 +52,8 @@ enum TLSPSK {
                 return "TLS 记录过短"
             case .cryptoFailed:
                 return "TLS 加解密失败"
+            case .handshakeTimeout(let detail):
+                return detail
             }
         }
 
@@ -214,6 +217,24 @@ enum TLSPSK {
         return msgs
     }
 
+    /// 握手消息累积器：TLS 允许一条握手消息跨多条记录分片，
+    /// 逐条记录直接解析会把跨界消息丢掉；这里先攒齐再切分，残片留到下一条记录。
+    struct HandshakeMessageBuffer {
+        private var pending = Data()
+
+        mutating func append(_ payload: Data) -> [(type: UInt8, bytes: Data)] {
+            pending.append(payload)
+            let msgs = TLSPSK.parseHandshakeMessages(pending)
+            var consumed = 0
+            for msg in msgs { consumed += msg.bytes.count }
+            if consumed > 0 {
+                pending.removeFirst(consumed)
+                pending = Data(pending)
+            }
+            return msgs
+        }
+    }
+
     // MARK: - 底层原语
 
     static func hmac(key: Data, data: Data, suite: Suite, forPRF: Bool) -> Data {
@@ -282,7 +303,31 @@ final class TLSPSKStream: ByteStream, @unchecked Sendable {
         self.serverFinishedVerified = serverFinishedVerified
     }
 
-    static func handshake(over stream: ByteStream, psk: Data) async throws -> TLSPSKStream {
+    /// 带总超时的握手入口：底层 ByteStream 的 readExact 不响应 Task 取消，
+    /// 超时时先关流把等待中的读打断，再抛明确的超时错误（避免自检无声挂死）。
+    static func handshake(over stream: ByteStream, psk: Data, timeout: TimeInterval = 20) async throws -> TLSPSKStream {
+        let flag = TimeoutFlag()
+        return try await withThrowingTaskGroup(of: TLSPSKStream.self) { group in
+            group.addTask { try await performHandshake(over: stream, psk: psk) }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                flag.mark()
+                stream.close()
+                throw TLSPSK.TLSError.handshakeTimeout("TLS-PSK 握手超时（\(Int(timeout))s 内未完成）")
+            }
+            defer { group.cancelAll() }
+            do {
+                return try await group.next()!
+            } catch {
+                if flag.isMarked {
+                    throw TLSPSK.TLSError.handshakeTimeout("TLS-PSK 握手超时（\(Int(timeout))s 内未完成）")
+                }
+                throw error
+            }
+        }
+    }
+
+    private static func performHandshake(over stream: ByteStream, psk: Data) async throws -> TLSPSKStream {
         let clientRandom = TLSPSK.randomBytes(32)
         var transcript = Data()
 
@@ -293,15 +338,17 @@ final class TLSPSKStream: ByteStream, @unchecked Sendable {
         var serverRandom: Data?
         var selectedCipher: [UInt8]?
         var sawHelloDone = false
+        var flightBuffer = TLSPSK.HandshakeMessageBuffer()
         while !sawHelloDone {
             let (ct, payload) = try await readRecord(stream)
             if ct == 21 { try throwAlert(payload) }
             guard ct == 0x16 else { throw TLSPSK.TLSError.unexpectedContentType(ct) }
             transcript.append(payload)
-            for msg in TLSPSK.parseHandshakeMessages(payload) {
+            for msg in flightBuffer.append(payload) {
                 switch msg.type {
                 case 0x02: // ServerHello
-                    let body = msg.bytes.dropFirst(4)
+                    // Data(dropFirst) 重新归零索引，避免切片下标越界
+                    let body = Data(msg.bytes.dropFirst(4))
                     guard body.count >= 2 + 32 + 1 else { throw TLSPSK.TLSError.malformedHandshake("ServerHello 过短") }
                     serverRandom = Data(body[2..<34])
                     let sidLen = Int(body[34])
@@ -338,24 +385,27 @@ final class TLSPSKStream: ByteStream, @unchecked Sendable {
 
         var serverSeq: UInt64 = 0
         var verified = false
-        while true {
+        var finishedBuffer = TLSPSK.HandshakeMessageBuffer()
+        finishedLoop: while true {
             let (ct, payload) = try await readRecord(stream)
             if ct == 21 { try throwAlert(payload) }
             if ct == 0x14 { continue }
             guard ct == 0x16 || ct == 0x17 else { throw TLSPSK.TLSError.unexpectedContentType(ct) }
             let plaintext = try TLSPSK.decryptRecord(keys: keys, isServer: true, seq: serverSeq, contentType: 0x16, encrypted: payload)
             serverSeq += 1
-            guard plaintext.count >= 4, plaintext[0] == 0x14 else {
-                throw TLSPSK.TLSError.malformedHandshake("服务端 Finished 缺失")
+            for msg in finishedBuffer.append(plaintext) {
+                guard msg.type == 0x14 else {
+                    throw TLSPSK.TLSError.malformedHandshake("服务端 Finished 缺失（收到握手类型 \(msg.type)）")
+                }
+                let expected = TLSPSK.finishedVerifyData(master: master, label: "server finished", transcript: transcript, suite: suite)
+                verified = msg.bytes.dropFirst(4) == expected
+                if verified {
+                    AppLog.info("install", "TLS-PSK 服务端 Finished 校验通过")
+                } else {
+                    AppLog.warn("install", "TLS-PSK 服务端 Finished 校验不一致（继续）")
+                }
+                break finishedLoop
             }
-            let expected = TLSPSK.finishedVerifyData(master: master, label: "server finished", transcript: transcript, suite: suite)
-            verified = plaintext.dropFirst(4) == expected
-            if verified {
-                AppLog.info("install", "TLS-PSK 服务端 Finished 校验通过")
-            } else {
-                AppLog.warn("install", "TLS-PSK 服务端 Finished 校验不一致（继续）")
-            }
-            break
         }
         AppLog.info("install", "TLS-PSK 握手完成")
         return TLSPSKStream(inner: stream, keys: keys, readSeq: serverSeq, serverFinishedVerified: verified)
@@ -403,13 +453,14 @@ final class TLSPSKStream: ByteStream, @unchecked Sendable {
 
     private func fillBuffer() async throws {
         let (ct, payload) = try await Self.readRecord(inner)
-        if ct == 21 { try Self.throwAlert(payload) }
-        guard ct == 0x17 else { throw TLSPSK.TLSError.unexpectedContentType(ct) }
+        guard ct == 0x17 || ct == 21 else { throw TLSPSK.TLSError.unexpectedContentType(ct) }
         lock.lock()
         let seq = readSeq
         readSeq += 1
         lock.unlock()
-        let plaintext = try TLSPSK.decryptRecord(keys: keys, isServer: true, seq: seq, contentType: 0x17, encrypted: payload)
+        // 握手后的 Alert 也是加密的（且占用一个序号）：先解密再解析两字节告警。
+        let plaintext = try TLSPSK.decryptRecord(keys: keys, isServer: true, seq: seq, contentType: ct, encrypted: payload)
+        if ct == 21 { try Self.throwAlert(plaintext) }
         lock.lock()
         readBuffer.append(plaintext)
         lock.unlock()
@@ -431,5 +482,24 @@ final class TLSPSKStream: ByteStream, @unchecked Sendable {
 
     func close() {
         inner.close()
+    }
+}
+
+/// 超时竞速标记：超时子任务关流后，握手子任务会先抛「连接已关闭」，
+/// 靠这个标记把错误换回明确的超时信息。
+final class TimeoutFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var marked = false
+
+    func mark() {
+        lock.lock()
+        marked = true
+        lock.unlock()
+    }
+
+    var isMarked: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return marked
     }
 }
