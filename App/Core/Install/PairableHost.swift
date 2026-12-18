@@ -75,7 +75,8 @@ final class PairableHost {
     /// 在已建立的流上跑 responder 协议（runPairing 与离线测试共用）。
     func runResponder(stream: ByteStream, material: RpPairingMaterial,
                       pinCallback: @escaping @Sendable (String) -> Void) async throws -> PairSetupCrypto.PeerRecord {
-        try await accept(stream: stream, material: material, pinCallback: pinCallback)
+        defer { stream.close() }
+        return try await accept(stream: stream, material: material, pinCallback: pinCallback)
     }
 
     func stop() {

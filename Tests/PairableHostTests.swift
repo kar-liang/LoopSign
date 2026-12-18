@@ -5,7 +5,7 @@ import XCTest
 final class PipeStream: ByteStream, @unchecked Sendable {
     private let lock = NSLock()
     private var buffer = Data()
-    private var waiters: [(count: Int, continuation: CheckedContinuation<Data, Error>)] = []
+    private var waiters: [(id: UUID, count: Int, continuation: CheckedContinuation<Data, Error>)] = []
     private var closed = false
     weak var peer: PipeStream?
 
@@ -18,21 +18,30 @@ final class PipeStream: ByteStream, @unchecked Sendable {
     }
 
     func readExact(_ count: Int) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
-            if buffer.count >= count {
-                let out = buffer.prefix(count)
-                buffer.removeFirst(count)
-                buffer = Data(buffer)
-                lock.unlock()
-                continuation.resume(returning: Data(out))
-            } else if closed {
-                lock.unlock()
-                continuation.resume(throwing: ByteStreamError.closed)
-            } else {
-                waiters.append((count, continuation))
-                lock.unlock()
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                if buffer.count >= count {
+                    let out = buffer.prefix(count)
+                    buffer.removeFirst(count)
+                    buffer = Data(buffer)
+                    lock.unlock()
+                    continuation.resume(returning: Data(out))
+                } else if closed {
+                    lock.unlock()
+                    continuation.resume(throwing: ByteStreamError.closed)
+                } else {
+                    waiters.append((id, count, continuation))
+                    lock.unlock()
+                }
             }
+        } onCancel: {
+            lock.lock()
+            let pending = waiters.filter { $0.id == id }
+            waiters.removeAll { $0.id == id }
+            lock.unlock()
+            for waiter in pending { waiter.continuation.resume(throwing: CancellationError()) }
         }
     }
 
@@ -132,19 +141,25 @@ final class PairableHostTests: XCTestCase {
             return try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(inner["data"] as? String)))
         }
 
+        print("trace: send M1")
         try await sendTLV(PairSetupCrypto.buildM1())
+        print("trace: recv M2")
         let m2 = try await recvTLV()
         let (salt, publicKeyB) = try PairSetupCrypto.parseM2(m2)
         let pin = try await pinBox.wait()
         let session = try XCTUnwrap(PairSetupCrypto.SRPSession())
         let publicKeyA = try session.begin()
         let (proof, sessionKey) = try session.process(salt: salt, serverPublicKey: publicKeyB, pin: pin)
+        print("trace: send M3")
         try await sendTLV(PairSetupCrypto.buildM3(publicKeyA: publicKeyA, proof: proof))
+        print("trace: recv M4")
         let m4 = try await recvTLV()
         try session.verifyServerProof(PairSetupCrypto.parseM4(m4))
 
         let deviceMaterial = RpPairingMaterial.generate(sendingHost: "iPhone")
+        print("trace: send M5")
         try await sendTLV(PairSetupCrypto.buildM5(material: deviceMaterial, sessionKey: sessionKey, sendingHost: "iPhone"))
+        print("trace: recv M6")
         let m6 = try await recvTLV()
         let record = try PairSetupCrypto.parseM6(m6, sessionKey: sessionKey)
         XCTAssertEqual(record.identifier, material.identifier)
@@ -219,16 +234,25 @@ final class PairableHostTests: XCTestCase {
     }
 }
 
-/// 测试超时：挂住时快速失败而不是耗满构建时长。
+/// 测试超时：真竞速，超时即失败，不等待挂住的操作结束。
 func withTimeout(seconds: TimeInterval, operation: @escaping @Sendable () async throws -> Void) async throws {
-    try await withThrowingTaskGroup(of: Void.self) { group in
-        group.addTask { try await operation() }
-        group.addTask {
-            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            throw ByteStreamError.timeout
+    let gate = ResumeGate()
+    let operationTask = Task { try await operation() }
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        Task {
+            do {
+                try await operationTask.value
+                gate.resume(continuation, with: .success(()))
+            } catch {
+                gate.resume(continuation, with: .failure(error))
+            }
         }
-        defer { group.cancelAll() }
-        try await group.next()
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            if gate.resume(continuation, with: .failure(ByteStreamError.timeout)) {
+                operationTask.cancel()
+            }
+        }
     }
 }
 
