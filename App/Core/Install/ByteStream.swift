@@ -203,6 +203,44 @@ final class NWByteStream: ByteStream, @unchecked Sendable {
     }
 }
 
+/// 给一段流操作加总超时：超时先关流打断挂起的读，再抛明确的超时错误。
+/// 模式与 TLSPSK.handshake 一致（TimeoutFlag + 任务组竞速 + 关流）。
+/// 结果经内部盒子传递，T 不必 Sendable（plist 字典含 Any）。
+func withStreamTimeout<T>(
+    _ seconds: TimeInterval,
+    stream: ByteStream,
+    label: String,
+    operation: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    let flag = TimeoutFlag()
+    let box = try await withThrowingTaskGroup(of: TimeoutResultBox<T>.self) { group in
+        group.addTask {
+            let box = TimeoutResultBox<T>()
+            box.value = try await operation()
+            return box
+        }
+        group.addTask {
+            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            flag.mark()
+            stream.close()
+            throw ByteStreamError.io("\(label)超时（\(Int(seconds))s 内未完成）")
+        }
+        defer { group.cancelAll() }
+        do {
+            return try await group.next()!
+        } catch {
+            if flag.isMarked {
+                throw ByteStreamError.io("\(label)超时（\(Int(seconds))s 内未完成）")
+            }
+            throw error
+        }
+    }
+    return box.value!
+}
+
+/// 超时竞速的结果盒子（泛型函数内不能嵌套定义类型，故置于文件作用域）。
+final class TimeoutResultBox<T>: @unchecked Sendable { var value: T? }
+
 /// 保证 continuation 只 resume 一次。
 final class ResumeGate: @unchecked Sendable {
     private let lock = NSLock()

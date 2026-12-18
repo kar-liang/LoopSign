@@ -298,7 +298,7 @@ final class TunnelTCPConnection: ByteStream, @unchecked Sendable {
     private var peerWScale: UInt8 = 0
     private var effectiveMSS: Int
     private var readBuffer = Data()
-    private var readWaiters: [(count: Int, exact: Bool, cont: CheckedContinuation<Data, Error>)] = []
+    private var readWaiters: [(id: UUID, count: Int, exact: Bool, cont: CheckedContinuation<Data, Error>)] = []
     private var writeQueue = Data()
     private struct Unacked { var seq: UInt32; var data: Data; var sentAt: Date; var retries: Int }
     private var unacked: [Unacked] = []
@@ -545,24 +545,37 @@ final class TunnelTCPConnection: ByteStream, @unchecked Sendable {
     // MARK: ByteStream
 
     func readExact(_ count: Int) async throws -> Data {
-        try await withCheckedThrowingContinuation { cont in
-            lock.lock()
-            if let failure { lock.unlock(); cont.resume(throwing: failure); return }
-            readWaiters.append((count, true, cont))
-            let resumes = drainReadWaitersLocked()
-            lock.unlock()
-            for (c, result) in resumes { c.resume(with: result) }
-        }
+        try await cancellableRead(count: count, exact: true)
     }
 
     func readSome(max: Int) async throws -> Data {
-        try await withCheckedThrowingContinuation { cont in
+        try await cancellableRead(count: max, exact: false)
+    }
+
+    /// 读等待必须响应 Task 取消：取消时摘掉自己的等待者并抛 CancellationError，
+    /// 否则超时竞速（任务组）会在作用域退出时永远等这个读完成。
+    private func cancellableRead(count: Int, exact: Bool) async throws -> Data {
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                lock.lock()
+                if let failure { lock.unlock(); cont.resume(throwing: failure); return }
+                if state == .closed { lock.unlock(); cont.resume(throwing: ByteStreamError.closed); return }
+                if Task.isCancelled { lock.unlock(); cont.resume(throwing: CancellationError()); return }
+                readWaiters.append((id, count, exact, cont))
+                let resumes = drainReadWaitersLocked()
+                lock.unlock()
+                for (c, result) in resumes { c.resume(with: result) }
+            }
+        } onCancel: {
             lock.lock()
-            if let failure { lock.unlock(); cont.resume(throwing: failure); return }
-            readWaiters.append((max, false, cont))
-            let resumes = drainReadWaitersLocked()
+            var found: CheckedContinuation<Data, Error>?
+            readWaiters.removeAll { w in
+                if w.id == id { found = w.cont; return true }
+                return false
+            }
             lock.unlock()
-            for (c, result) in resumes { c.resume(with: result) }
+            found?.resume(throwing: CancellationError())
         }
     }
 
@@ -587,12 +600,20 @@ final class TunnelTCPConnection: ByteStream, @unchecked Sendable {
 
     func close() {
         lock.lock()
+        if state == .closed { lock.unlock(); return }
         let seg = UserspaceTCP.Segment(
             sourcePort: localPort, destPort: remotePort, seq: seq, ack: ack,
             flags: [.fin, .ack], window: UserspaceTCP.advertisedWindow, options: Data(), payload: Data()
         )
         state = .closed
+        if failure == nil { failure = ByteStreamError.closed }
+        let err = failure!
+        let waiters = readWaiters; readWaiters.removeAll()
+        let connect = connectCont; connectCont = nil
         lock.unlock()
+        // 关连接必须打断挂起的读/连接等待，否则超时关流也救不回挂死的自检。
+        connect?.resume(throwing: err)
+        for w in waiters { w.cont.resume(throwing: err) }
         Task { try? await adapter.send(segment: seg) }
         timerTask?.cancel()
         adapter.unregister(localPort: localPort)
