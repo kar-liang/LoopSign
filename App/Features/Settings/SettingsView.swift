@@ -323,8 +323,34 @@ struct SettingsView: View {
                 selfTestLines.append("TLS-PSK 握手成功\(tls.serverFinishedVerified ? "（Finished 已校验）" : "（Finished 不一致，已记录）")")
                 let info = try await CDTunnel.handshake(over: tls)
                 selfTestLines.append("CDTunnel 握手成功：本机 \(info.clientAddress)，服务端 \(info.serverAddress)，RSD 端口 \(info.serverRSDPort)，MTU \(info.mtu)")
-                tls.close()
                 selfTestLines.append("M2c 自检通过 ✅")
+                AppLog.info("install", "CDTunnel 握手成功：本机 \(info.clientAddress)，服务端 \(info.serverAddress)，RSD 端口 \(info.serverRSDPort)，MTU \(info.mtu)")
+                let localAddr = try UserspaceTCP.parseIPv6(info.clientAddress)
+                let remoteAddr = try UserspaceTCP.parseIPv6(info.serverAddress)
+                let adapter = TunnelTCPAdapter(stream: tls, localAddress: localAddr, remoteAddress: remoteAddr, mtu: info.mtu)
+                let rsdConn = try await adapter.connect(port: info.serverRSDPort)
+                selfTestLines.append("RSD 端口 TCP 连接成功（用户态 TCP）")
+                AppLog.info("install", "RSD 端口 TCP 连接成功：\(info.serverAddress):\(info.serverRSDPort)")
+                let probe = try? await withThrowingTaskGroup(of: Data.self) { group in
+                    group.addTask { try await rsdConn.readSome(max: 64) }
+                    group.addTask {
+                        try await Task.sleep(nanoseconds: 3_000_000_000)
+                        throw CancellationError()
+                    }
+                    let first = try await group.next() ?? Data()
+                    group.cancelAll()
+                    return first
+                }
+                if let probe, !probe.isEmpty {
+                    let hex = probe.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " ")
+                    selfTestLines.append("RSD 端口首包 \(probe.count) 字节：\(hex)")
+                    AppLog.info("install", "RSD 端口首包 \(probe.count) 字节：\(hex)")
+                } else {
+                    selfTestLines.append("RSD 端口暂无首包（服务端等客户端先说话，属正常）")
+                }
+                rsdConn.close()
+                adapter.close()
+                selfTestLines.append("M2d 自检通过 ✅")
             } catch {
                 selfTestLines.append("失败：\(error.localizedDescription)")
                 AppLog.error("install", "安装链路自检失败：\(error.localizedDescription)")
