@@ -61,7 +61,7 @@ final class PairableHost {
     func runPairing(pinCallback: @escaping @Sendable (String) -> Void) async throws -> RpPairingMaterial {
         let material = RpPairingMaterial.generate(sendingHost: Self.hostName)
         let stream = try await acceptConnection()
-        defer { stream.close() }
+        defer { stream.close(); stop() }
         let peer: PairSetupCrypto.PeerRecord
         do {
             peer = try await accept(stream: stream, material: material, pinCallback: pinCallback)
@@ -109,16 +109,21 @@ final class PairableHost {
                     break
                 }
             }
-            listener.newConnectionHandler = { [weak self] connection in
-                AppLog.info("install", "设备已连入配对服务")
+            listener.newConnectionHandler = { connection in
+                // 配对完成前必须保持广播：设备连入后若服务消失会判定连接中断并放弃配对。
+                // 监听器由 runPairing 在配对结束（成功或失败）后统一停掉。
                 Task {
                     do {
                         let stream = try await NWByteStream.wrap(connection: connection)
-                        gate.resume(continuation, with: .success(stream))
+                        if gate.resume(continuation, with: .success(stream)) {
+                            AppLog.info("install", "设备已连入配对服务（广播保持到配对结束）")
+                        } else {
+                            AppLog.warn("install", "配对进行中收到额外连接，已拒绝")
+                            stream.close()
+                        }
                     } catch {
                         gate.resume(continuation, with: .failure(error))
                     }
-                    self?.stop()
                 }
             }
             listener.start(queue: queue)
