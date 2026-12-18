@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct SignView: View {
     @Environment(AppModel.self) private var model
@@ -12,8 +11,7 @@ struct SignView: View {
     @State private var appleIDInput = ""
     @State private var passwordInput = ""
     @State private var codeInput = ""
-    @State private var showImporter = false
-    @State private var showFolderPicker = false
+    @State private var pickerMode: DocumentPicker.Mode?
     @State private var selectedPhoneID: Int?
 
     private var viewModel: SignViewModel { model.signViewModel }
@@ -34,6 +32,20 @@ struct SignView: View {
             .padding(.bottom, 120)
         }
         .scrollIndicators(.hidden)
+        .sheet(item: $pickerMode) { mode in
+            DocumentPicker(mode: mode) { url in
+                pickerMode = nil
+                switch mode {
+                case .ipa:
+                    Task { await viewModel.pickIPA(url: url) }
+                case .folder:
+                    Task { await folderLibrary.pickFolder(url: url) }
+                }
+            } onCancel: {
+                pickerMode = nil
+            }
+            .ignoresSafeArea()
+        }
         .onAppear {
             if appleIDInput.isEmpty { appleIDInput = account.account }
             Task {
@@ -41,12 +53,6 @@ struct SignView: View {
                 await folderLibrary.refresh()
             }
         }
-    }
-
-    private var importTypes: [UTType] {
-        var types: [UTType] = [.archive, .data]
-        if let ipa = UTType(filenameExtension: "ipa") { types.insert(ipa, at: 0) }
-        return types
     }
 
     // MARK: - Header
@@ -307,23 +313,7 @@ struct SignView: View {
                             systemImage: "folder.badge.plus",
                             isEnabled: !viewModel.isImporting) {
                     viewModel.importError = nil
-                    showImporter = true
-                }
-                .fileImporter(isPresented: $showImporter,
-                              allowedContentTypes: importTypes,
-                              allowsMultipleSelection: false) { result in
-                    switch result {
-                    case .success(let urls):
-                        guard let url = urls.first else {
-                            viewModel.importError = "文件选择器没有返回所选文件，请再选一次。"
-                            return
-                        }
-                        Task { await viewModel.pickIPA(url: url) }
-                    case .failure(let error):
-                        let nsError = error as NSError
-                        if nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError { return }
-                        viewModel.importError = error.localizedDescription
-                    }
+                    pickerMode = .ipa
                 }
                 if viewModel.metadata != nil {
                     GlassButton(title: "清除", systemImage: "trash") {
@@ -446,20 +436,7 @@ struct SignView: View {
             HStack(spacing: 10) {
                 GlassButton(title: folderLibrary.hasFolder ? "更换文件夹" : "选择文件夹",
                             systemImage: "folder.badge.plus") {
-                    showFolderPicker = true
-                }
-                .fileImporter(isPresented: $showFolderPicker,
-                              allowedContentTypes: [.folder],
-                              allowsMultipleSelection: false) { result in
-                    switch result {
-                    case .success(let urls):
-                        guard let url = urls.first else { return }
-                        Task { await folderLibrary.pickFolder(url: url) }
-                    case .failure(let error):
-                        let nsError = error as NSError
-                        if nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError { return }
-                        viewModel.importError = error.localizedDescription
-                    }
+                    pickerMode = .folder
                 }
                 if folderLibrary.hasFolder {
                     GlassButton(title: "刷新", systemImage: "arrow.clockwise", isEnabled: !folderLibrary.isLoading) {
