@@ -120,7 +120,7 @@ struct LoopbackSection: View {
     private var principleCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             GlassSectionHeader(title: "工作原理")
-            stepRow(index: 1, title: "外部回环隧道", text: "LocalDevVPN / StosVPN 在本机建立 10.7.0.1 回环，普通上网流量不经过它。回环签不内置隧道，只探测是否可达。")
+            stepRow(index: 1, title: "外部回环隧道", text: "LocalDevVPN / StosVPN 在本机建立 10.7.0.1 回环，普通上网流量不经过它。环签不内置隧道，只探测是否可达。")
             stepRow(index: 2, title: "设备服务访问", text: "App 连接 10.7.0.1:49152，请求到达设备本机的远程配对服务（RSD），完成配对验证后即可安装应用。")
             stepRow(index: 3, title: "免电脑续签", text: "后台任务在到期前通过隧道完成：刷新描述文件 → zsign 重签 → 覆盖安装，全程不需要电脑。隧道未开时只发提醒，不会标记续签失败。")
         }

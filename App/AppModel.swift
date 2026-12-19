@@ -15,7 +15,7 @@ final class AppModel {
     let projectStore: ProjectStore
     let folderLibrary: FolderLibrary
 
-    /// 外部打开 IPA（文件 App「用回环签打开」）时请求切到项目页。
+    /// 外部打开 IPA（文件 App「用环签打开」）时请求切到项目页。
     var requestedTab: RootView.Tab?
 
     init() {
@@ -47,7 +47,7 @@ final class AppModel {
 
         scheduler.register()
         scheduler.scheduleNext()
-        AppLog.info("app", "回环签启动")
+        AppLog.info("app", "环签启动")
     }
 
     /// 首帧之后调用：探测外部隧道、加载团队列表。
@@ -70,7 +70,7 @@ final class AppModel {
         scheduler.scheduleNext()
     }
 
-    /// 处理「用回环签打开」的 IPA：导入为项目并切到项目页。
+    /// 处理「用环签打开」的 IPA：导入为项目并切到项目页。
     func handleOpenURL(_ url: URL) {
         guard url.pathExtension.lowercased() == "ipa" else { return }
         requestedTab = .projects
