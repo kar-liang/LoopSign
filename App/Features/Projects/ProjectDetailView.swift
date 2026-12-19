@@ -19,7 +19,8 @@ struct ProjectDetailView: View {
     @State private var settingsLoaded = false
 
     private var signedRecord: SignedAppRecord? {
-        store.records.first { $0.bundleID == project.bundleID }
+        store.records.first { $0.originalIPAPath == project.fileURL.path }
+            ?? store.records.first { $0.bundleID == project.bundleID }
     }
 
     private var canStartSign: Bool {
@@ -78,6 +79,9 @@ struct ProjectDetailView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("设备上已有一个其他签名方安装的同名应用，系统拒绝直接覆盖。删除旧包后重装会丢失该应用的本地数据（账号侧数据不受影响）。")
+        }
+        .onDisappear {
+            if settingsLoaded { model.projectStore.updateSettings(id: project.id, settings) }
         }
         .onAppear {
             if !settingsLoaded {

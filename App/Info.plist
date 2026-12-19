@@ -23,6 +23,7 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>com.loopsign.ipa</string>
+				<string>com.apple.itunes.ipa</string>
 			</array>
 		</dict>
 	</array>

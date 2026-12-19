@@ -290,7 +290,8 @@ struct ProjectsView: View {
     }
 
     private func signedRecord(_ project: ProjectRecord) -> SignedAppRecord? {
-        store.records.first { $0.bundleID == project.bundleID }
+        store.records.first { $0.originalIPAPath == project.fileURL.path }
+            ?? store.records.first { $0.bundleID == project.bundleID }
     }
 
 
