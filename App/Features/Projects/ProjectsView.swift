@@ -26,7 +26,6 @@ struct ProjectsView: View {
             ScrollView {
                 VStack(spacing: LSTheme.stackSpacing) {
                     header
-                    if selectionMode { selectionBar }
                     if reorderMode { reorderBar }
                     if let status = projectStore.importStatus {
                         statusCard(status, isError: false)
@@ -49,8 +48,26 @@ struct ProjectsView: View {
             .background { AuroraBackground() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { leadingMenu }
-                ToolbarItem(placement: .topBarTrailing) { importMenu }
+                if selectionMode {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("全选") { selectedIDs = Set(projectStore.projects.map(\.id)) }
+                    }
+                    ToolbarItem(placement: .principal) {
+                        Text("已选 \(selectedIDs.count)").font(.headline)
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("完成") {
+                            selectedIDs.removeAll()
+                            selectionMode = false
+                        }
+                    }
+                } else {
+                    ToolbarItem(placement: .topBarLeading) { leadingMenu }
+                    ToolbarItem(placement: .topBarTrailing) { importMenu }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if selectionMode { selectionActionBar }
             }
             .modifier(ProjectDialogs(projectStore: projectStore,
                                     showURLImport: $showURLImport,
@@ -66,6 +83,7 @@ struct ProjectsView: View {
     private var leadingMenu: some View {
         Menu {
             Button {
+                selectedIDs.removeAll()
                 selectionMode = true
                 reorderMode = false
             } label: {
@@ -112,33 +130,25 @@ struct ProjectsView: View {
 
     // MARK: - 选择/排序工具条
 
-    private var selectionBar: some View {
-        HStack(spacing: 10) {
-            Text("已选 \(selectedIDs.count) 项")
-                .font(.subheadline.weight(.semibold))
-            Spacer()
-            Button("全选") { selectedIDs = Set(projectStore.projects.map(\.id)) }
-                .font(.subheadline)
-            Button(role: .destructive) {
-                for project in projectStore.projects where selectedIDs.contains(project.id) {
-                    projectStore.delete(project)
-                }
-                selectedIDs.removeAll()
-                selectionMode = false
-            } label: {
-                Label("删除", systemImage: "trash")
+    private var selectionActionBar: some View {
+        Button(role: .destructive) {
+            for project in projectStore.projects where selectedIDs.contains(project.id) {
+                projectStore.delete(project)
             }
-            .font(.subheadline.weight(.semibold))
-            .disabled(selectedIDs.isEmpty)
-            Button("完成") {
-                selectedIDs.removeAll()
-                selectionMode = false
-            }
-            .font(.subheadline.weight(.semibold))
+            selectedIDs.removeAll()
+            selectionMode = false
+        } label: {
+            Label("删除 (\(selectedIDs.count))", systemImage: "trash")
+                .font(.headline)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .glassCard(cornerRadius: LSTheme.cornerM)
+        .buttonStyle(.borderedProminent)
+        .tint(LSTheme.rose)
+        .disabled(selectedIDs.isEmpty)
+        .padding(.horizontal, LSTheme.pagePadding)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial)
     }
 
     private var reorderBar: some View {
@@ -259,8 +269,13 @@ struct ProjectsView: View {
     }
 
     private func signedRecord(_ project: ProjectRecord) -> SignedAppRecord? {
-        store.records.first { $0.originalIPAPath == project.fileURL.path }
-            ?? store.records.first { $0.bundleID == project.bundleID }
+        if let byPath = store.records.first(where: { $0.originalIPAPath == project.fileURL.path }) {
+            return byPath
+        }
+        // Bundle ID 兜底只在该 ID 只有一个项目时用：重复项目（如迁移出的多份
+        // 漫画坞）共用同一 ID 时，兜底会让每份都挂上「已签名」标记。
+        guard projectStore.projects.filter({ $0.bundleID == project.bundleID }).count == 1 else { return nil }
+        return store.records.first { $0.bundleID == project.bundleID }
     }
 
 

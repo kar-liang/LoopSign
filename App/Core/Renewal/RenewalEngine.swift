@@ -56,6 +56,11 @@ final class RenewalEngine {
             lastRunAt = Date()
             return
         }
+        if !force, !store.settings.allowCellularRenewal, await NetworkReachability.isCellularOnly() {
+            AppLog.info("renewal", "当前为蜂窝网络且已关闭蜂窝续签，本轮跳过")
+            lastRunAt = Date()
+            return
+        }
         let due = store.records.filter { $0.autoRenew && (force || $0.nextRenewalAt <= Date()) }
         guard !due.isEmpty else {
             lastRunAt = Date()
@@ -94,9 +99,18 @@ final class RenewalEngine {
 
     /// 确保外部回环隧道可达、Apple ID 已登录、配对文件就绪。
     /// 隧道由 LocalDevVPN / StosVPN 提供，本 App 只探测，不代管开关。
-    func ensureTransportReady() async throws {
+    func ensureTransportReady(appleID: String = "") async throws {
         await vpn.refresh()
         guard vpn.status == .connected else { throw InstallError.loopbackNotConnected }
+
+        if !appleID.isEmpty {
+            guard account.hasAccount(appleID) else {
+                throw AppleAuthError.protocolError("账号 \(appleID) 未添加，请先在「设置」添加该账号。")
+            }
+            if account.account != appleID {
+                account.activate(appleID: appleID)
+            }
+        }
 
         if account.token == nil {
             let restored = await account.silentRelogin()
@@ -126,10 +140,17 @@ final class RenewalEngine {
 
         do {
             let inputURL = try originalURL(for: updated)
+            try await ensureTransportReady(appleID: updated.appleID)
             let liveSettings = projectSettingsProvider?(updated.originalIPAPath) ?? updated.signSettings ?? ProjectSignSettings()
             let modified = try IPAModifier.apply(settings: liveSettings, to: inputURL)
             defer { if modified.isTemporary { try? FileManager.default.removeItem(at: modified.url) } }
-            let result = try await prepareSignedIPA(appleID: updated.appleID, bundleID: updated.bundleID, inputURL: modified.url, outputFileName: liveSettings.outputFileName)
+            // 项目的签名设置改过 Bundle ID 时，改包后的 ID 与本记录不一致：
+            // 继续按旧 ID 申请描述文件只会签出装不上的包（或把旧副本装回来）。
+            // 明确报错，引导在项目页按新设置重新签名（0.2.2 审计发现）。
+            guard modified.metadata.bundleID == updated.bundleID else {
+                throw SigningError.invalidInput("项目签名设置的 Bundle ID 已改为 \(modified.metadata.bundleID)，与本记录（\(updated.bundleID)）不一致，请在项目页重新签名。")
+            }
+            let result = try await prepareSignedIPA(appleID: updated.appleID, teamID: updated.teamID, bundleID: updated.bundleID, inputURL: modified.url, outputFileName: liveSettings.outputFileName)
 
             progress = Progress(recordID: record.id, appName: record.name, phase: .installing, detail: "覆盖安装到设备")
             try await installer.install(ipaURL: result.signedURL, bundleID: updated.bundleID) { [weak self] text in
@@ -168,10 +189,11 @@ final class RenewalEngine {
         defer { if modified.isTemporary { try? FileManager.default.removeItem(at: modified.url) } }
         let metadata = modified.metadata
         progress = Progress(recordID: nil, appName: metadata.appName, phase: .preparing, detail: "检查签名环境")
-        try await ensureTransportReady()
-        guard !teamID.isEmpty else { throw AppleAuthError.protocolError("未选择开发团队") }
-
-        let result = try await prepareSignedIPA(appleID: appleID, bundleID: metadata.bundleID, inputURL: modified.url, outputFileName: settings.outputFileName)
+        let effectiveAppleID = settings.appleID.isEmpty ? appleID : settings.appleID
+        try await ensureTransportReady(appleID: effectiveAppleID)
+        let effectiveTeamID = settings.teamID.isEmpty ? teamID : settings.teamID
+        guard !effectiveTeamID.isEmpty else { throw AppleAuthError.protocolError("未选择开发团队") }
+        let result = try await prepareSignedIPA(appleID: effectiveAppleID, teamID: effectiveTeamID, bundleID: metadata.bundleID, inputURL: modified.url, outputFileName: settings.outputFileName)
 
         progress = Progress(recordID: nil, appName: metadata.appName, phase: .installing, detail: "安装到设备")
         try await installer.install(ipaURL: result.signedURL, bundleID: metadata.bundleID, replaceDifferentTeam: replaceDifferentTeam) { [weak self] text in
@@ -185,8 +207,8 @@ final class RenewalEngine {
                                      version: metadata.version,
                                      originalIPAPath: ipaURL.path,
                                      signedIPAPath: result.signedURL.path,
-                                     appleID: appleID,
-                                     teamID: teamID,
+                                     appleID: effectiveAppleID,
+                                     teamID: effectiveTeamID,
                                      profileUUID: result.profile.uuid,
                                      profileName: result.profile.name,
                                      signedAt: Date(),
@@ -198,6 +220,13 @@ final class RenewalEngine {
             record.autoRenew = existing.autoRenew
         }
         store.upsert(record)
+        // 同一项目文件改用新 Bundle ID（或换账号）重签后，旧记录的自动续签
+        // 必须停用：否则后台续签会按旧记录把旧副本装回来（0.2.0 审计指出、
+        // 0.2.2 未落地，0.2.3 补上）。记录本身保留，可在「应用」页手动续签。
+        for supersededID in Self.supersededRecordIDs(records: store.records, keepingID: record.id, originalIPAPath: ipaURL.path) {
+            store.update(id: supersededID) { $0.autoRenew = false }
+            AppLog.info("renewal", "旧签名记录已停用自动续签（同一项目已按新设置重签）：\(supersededID)")
+        }
         AppLog.info("renewal", "ID 签成功：\(metadata.appName)（\(metadata.bundleID)），有效期至 \(Self.dateText(result.profile.expirationDate))")
         store.appendEvent(appName: metadata.appName,
                           message: "ID 签成功，有效期至 \(Self.dateText(result.profile.expirationDate))",
@@ -239,15 +268,15 @@ final class RenewalEngine {
     }
 
     /// 准备签名：开发者服务 401/403 时静默重登一次后重试（令牌过期自愈）。
-    private func prepareSignedIPA(appleID: String, bundleID: String, inputURL: URL, outputFileName: String = "") async throws -> SignedResult {
+    private func prepareSignedIPA(appleID: String, teamID: String = "", bundleID: String, inputURL: URL, outputFileName: String = "") async throws -> SignedResult {
         do {
-            return try await prepareSignedIPAOnce(appleID: appleID, bundleID: bundleID, inputURL: inputURL, outputFileName: outputFileName)
+            return try await prepareSignedIPAOnce(appleID: appleID, teamID: teamID, bundleID: bundleID, inputURL: inputURL, outputFileName: outputFileName)
         } catch DeveloperServicesError.unauthorized {
             AppLog.warn("renewal", "开发者服务令牌失效，静默重登后重试签名准备")
             guard await account.refreshAfterUnauthorized() else {
                 throw DeveloperServicesError.unauthorized
             }
-            return try await prepareSignedIPAOnce(appleID: appleID, bundleID: bundleID, inputURL: inputURL, outputFileName: outputFileName)
+            return try await prepareSignedIPAOnce(appleID: appleID, teamID: teamID, bundleID: bundleID, inputURL: inputURL, outputFileName: outputFileName)
         }
     }
 
@@ -272,6 +301,11 @@ final class RenewalEngine {
     }
 
     /// App ID 选择：通配优先（覆盖所有 Bundle ID、零名额消耗），其次精确匹配本 App。
+    /// 同一原始 IPA 已有新记录时，应停用自动续签的旧记录（仍开着自动续签的那些）。
+    nonisolated static func supersededRecordIDs(records: [SignedAppRecord], keepingID: UUID, originalIPAPath: String) -> [UUID] {
+        records.filter { $0.id != keepingID && $0.originalIPAPath == originalIPAPath && $0.autoRenew }.map(\.id)
+    }
+
     nonisolated static func selectAppID(from appIDs: [AppIDRecord], bundleID: String) -> AppIDRecord? {
         if let wildcard = appIDs.first(where: { $0.identifier == "*" || $0.identifier.hasSuffix(".*") }) {
             return wildcard
@@ -279,12 +313,15 @@ final class RenewalEngine {
         return appIDs.first { $0.identifier.caseInsensitiveCompare(bundleID) == .orderedSame }
     }
 
-    private func prepareSignedIPAOnce(appleID: String, bundleID: String, inputURL: URL, outputFileName: String = "") async throws -> SignedResult {
+    private func prepareSignedIPAOnce(appleID: String, teamID requestedTeamID: String = "", bundleID: String, inputURL: URL, outputFileName: String = "") async throws -> SignedResult {
         guard let token = account.token else { throw AppleAuthError.invalidCredentials }
         let developer = account.makeDeveloperClient(token: token)
 
-        let teamID = account.selectedTeam?.teamID ?? account.selectedTeamID
+        let teamID = requestedTeamID.isEmpty ? (account.selectedTeam?.teamID ?? account.selectedTeamID) : requestedTeamID
         guard !teamID.isEmpty else { throw AppleAuthError.protocolError("未选择开发团队") }
+        if !account.teams.isEmpty, !account.teams.contains(where: { $0.teamID == teamID }) {
+            throw AppleAuthError.protocolError("团队 \(teamID) 不在当前登录账号下，请在项目设置里改回可用团队。")
+        }
         // 本机配对材料不含 udid：installer 会开一次 RSD 会话学到并写回配对文件。
         let udid = try await installer.deviceUDID()
 

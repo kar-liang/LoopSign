@@ -164,22 +164,45 @@ struct ProjectDetailView: View {
 
             Divider().opacity(0.4)
 
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("签名账号").font(.subheadline.weight(.medium))
-                    Text(account.isAuthenticated ? account.account : "未登录，去「设置」登录")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("签名账号").font(.subheadline.weight(.medium))
+                if account.accounts.isEmpty {
+                    Text("未登录，去「设置」登录")
                         .font(.caption2)
                         .foregroundStyle(Color.lsSecondaryText)
+                } else {
+                    Picker("签名账号", selection: $settings.appleID) {
+                        Text("跟随当前账号（\(account.account)）").tag("")
+                        ForEach(account.accounts) { entry in
+                            Text(entry.appleID).tag(entry.appleID)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .onChange(of: settings.appleID) { _, newValue in
+                        if !newValue.isEmpty { account.activate(appleID: newValue) }
+                    }
                 }
-                Spacer()
             }
             if account.teams.count > 1 {
-                Picker("开发团队", selection: Binding(get: { account.selectedTeamID }, set: { account.selectedTeamID = $0 })) {
+                Picker("开发团队", selection: $settings.teamID) {
+                    Text("跟随当前团队").tag("")
                     ForEach(account.teams, id: \.teamID) { team in
                         Text(team.name).tag(team.teamID)
                     }
                 }
                 .pickerStyle(.menu)
+            }
+            if project.pluginCount > 0 || project.hasWatchApp {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(LSTheme.amber)
+                    Text("这个包带扩展或 Watch 应用。ID 签名会重建描述文件，App Groups、推送、通用链接等原权益可能丢失，扩展功能可能受影响。")
+                        .font(.caption2)
+                        .foregroundStyle(Color.lsSecondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .background(LSTheme.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
         .padding(LSTheme.cardPadding)

@@ -58,12 +58,18 @@ final class ProjectStore {
     }
 
     func load() {
+        // 保持落盘顺序：手动排序（move）靠顺序本身持久化，不能再按导入时间重排，
+        // 否则重启后顺序会被打回导入时间序（0.2.2 审计发现）。
+        if let data = try? Data(contentsOf: projectsURL),
+           let decoded = Self.decodeProjects(data) {
+            projects = decoded
+        }
+    }
+
+    nonisolated static func decodeProjects(_ data: Data) -> [ProjectRecord]? {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        if let data = try? Data(contentsOf: projectsURL),
-           let decoded = try? decoder.decode([ProjectRecord].self, from: data) {
-            projects = decoded.sorted { $0.importedAt > $1.importedAt }
-        }
+        return try? decoder.decode([ProjectRecord].self, from: data)
     }
 
     func project(forBundleID bundleID: String) -> ProjectRecord? {
@@ -76,10 +82,32 @@ final class ProjectStore {
 
     // MARK: - 导入
 
+    /// 导入串行链：多选时选择器逐个回调、每个回调起一个 Task，若直接用
+    /// isImporting 守卫，后到的导入会在前一个挂起时被静默丢弃（0.2.2 审计发现，
+    /// 多选实际只进第一个）。所有导入排到同一条链上顺序执行。
+    private var importTail: Task<ProjectRecord?, Never>?
+
+    private func enqueueImport(_ work: @escaping @MainActor () async -> ProjectRecord?) async -> ProjectRecord? {
+        let previous = importTail
+        // 本类是 @MainActor，Task 继承主 actor 隔离，链上任务严格顺序执行
+        let task = Task { () -> ProjectRecord? in
+            _ = await previous?.value
+            return await work()
+        }
+        importTail = task
+        return await task.value
+    }
+
     /// 从任意 URL 导入（文件选择器 asCopy、文件夹条目、open-in 均走这里）。
     @discardableResult
     func importIPA(from source: URL, sourceKind: ProjectRecord.Source) async -> ProjectRecord? {
-        guard !isImporting else { return nil }
+        await enqueueImport { [weak self] in
+            guard let self else { return nil }
+            return await self.performImportIPA(from: source, sourceKind: sourceKind)
+        }
+    }
+
+    private func performImportIPA(from source: URL, sourceKind: ProjectRecord.Source) async -> ProjectRecord? {
         isImporting = true
         importStatus = "正在导入 \(source.lastPathComponent)…"
         defer { isImporting = false; importStatus = nil }
@@ -102,12 +130,18 @@ final class ProjectStore {
     /// 输入链接导入：下载到临时文件后走同一导入流水线。
     @discardableResult
     func importFromURL(_ urlString: String) async -> ProjectRecord? {
+        await enqueueImport { [weak self] in
+            guard let self else { return nil }
+            return await self.performImportFromURL(urlString)
+        }
+    }
+
+    private func performImportFromURL(_ urlString: String) async -> ProjectRecord? {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed), let scheme = url.scheme, scheme == "https" || scheme == "http" else {
             lastError = "链接无效，请粘贴完整的 https 下载地址。"
             return nil
         }
-        guard !isImporting else { return nil }
         isImporting = true
         importStatus = "正在下载安装包…"
         defer { isImporting = false; importStatus = nil }
@@ -213,14 +247,46 @@ final class ProjectStore {
     // MARK: - 内部
 
     private func upsert(_ record: ProjectRecord) {
-        if let index = projects.firstIndex(where: { $0.bundleID == record.bundleID && $0.fileName == record.fileName }) {
-            try? FileManager.default.removeItem(at: projects[index].fileURL)
-            projects[index] = record
-        } else {
-            projects.insert(record, at: 0)
+        let outcome = Self.upsertedProjects(projects, inserting: record)
+        projects = outcome.projects
+        if let replaced = outcome.replaced {
+            // 新文件覆盖到旧路径：已签记录的 originalIPAPath 继续有效，
+            // 续签不必退回用已签名包重签（0.2.2 审计发现）。
+            let merged = projects.first { $0.id == replaced.id }
+            if let merged, merged.relativePath == replaced.relativePath, record.relativePath != replaced.relativePath {
+                try? FileManager.default.removeItem(at: replaced.fileURL)
+                if (try? FileManager.default.moveItem(at: record.fileURL, to: replaced.fileURL)) == nil {
+                    // 移动失败时把路径改回新文件位置，避免记录指向不存在的文件
+                    if let index = projects.firstIndex(where: { $0.id == replaced.id }) {
+                        projects[index].relativePath = record.relativePath
+                    }
+                }
+            }
+            if let oldIcon = replaced.iconURL, oldIcon != merged?.iconURL {
+                try? FileManager.default.removeItem(at: oldIcon)
+            }
         }
-        projects.sort { $0.importedAt > $1.importedAt }
         persist()
+    }
+
+    /// 纯逻辑：把新记录并入项目列表。同 Bundle ID + 文件名视为同一项目重导入：
+    /// 保留原位置、id、文件路径、重命名与签名设置，只刷新包元数据；
+    /// 新项目插到最前。手动顺序不被导入打乱。
+    nonisolated static func upsertedProjects(_ projects: [ProjectRecord], inserting record: ProjectRecord) -> (projects: [ProjectRecord], replaced: ProjectRecord?) {
+        var result = projects
+        if let index = result.firstIndex(where: { $0.bundleID == record.bundleID && $0.fileName == record.fileName }) {
+            let old = result[index]
+            var merged = record
+            merged.id = old.id
+            merged.relativePath = old.relativePath
+            merged.importedAt = old.importedAt
+            merged.renamedTitle = old.renamedTitle
+            merged.signSettings = old.signSettings
+            result[index] = merged
+            return (result, old)
+        }
+        result.insert(record, at: 0)
+        return (result, nil)
     }
 
     private func persist() {
