@@ -115,13 +115,34 @@ actor DeveloperServicesClient {
     // MARK: Certificates
 
     func listCertificates(teamID: String) async throws -> [DeveloperCertificate] {
-        // 与 submitCSR 同族的旧式 action：响应带 certificateContent。
-        // 之前走新式 services/certificates（plist body + JSON 解析）实测拿不到
-        // 可匹配的证书（0.1.29 真机：列表匹配为空、CSR 又撞 7460）。
-        let response = try await post(action: "ios/listDevelopmentCertificates.action", parameters: [:], teamID: teamID)
-        let items = (response["certificates"] as? [[String: Any]])
-            ?? (response["data"] as? [[String: Any]])
-            ?? []
+        // AltSign 的 services 请求格式：POST + X-HTTP-Method-Override: GET，
+        // body 是 JSON {"urlEncodedQueryParams": "teamId=…&filter[certificateType]=…"}。
+        // 之前 plist body 被 Apple 以 HTTP 400 拒绝（0.1.29 真机日志），
+        // 旧式 ios/listDevelopmentCertificates.action 不存在（HTTP 404，0.1.30 真机日志）。
+        var components = URLComponents()
+        components.queryItems = [
+            URLQueryItem(name: "teamId", value: teamID),
+            URLQueryItem(name: "filter[certificateType]", value: "IOS_DEVELOPMENT"),
+        ]
+        let query = components.query ?? ""
+        guard let url = URL(string: "\(ProtocolConstants.servicesBase)certificates?clientId=\(ProtocolConstants.clientID)") else {
+            throw AppleAuthError.network("无效地址 certificates")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["urlEncodedQueryParams": query])
+        request.setValue("application/vnd.api+json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Xcode", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/vnd.api+json", forHTTPHeaderField: "Accept")
+        request.setValue("GET", forHTTPHeaderField: "X-HTTP-Method-Override")
+        try await applyDeveloperHeaders(to: &request)
+
+        let (data, _) = try await send(request)
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = json["data"] as? [[String: Any]] else {
+            throw AppleAuthError.protocolError("证书列表响应解析失败（\(data.count) 字节）")
+        }
         let certificates = items.compactMap { item -> DeveloperCertificate? in
             let attributes = item["attributes"] as? [String: Any] ?? item
             let serial = (attributes["serialNumber"] as? String)
@@ -132,7 +153,7 @@ actor DeveloperServicesClient {
                                         certificateID: (item["id"] as? String) ?? (attributes["certificateId"] as? String),
                                         machineName: attributes["machineName"] as? String,
                                         expirationDate: Self.parseDate(attributes["expirationDate"]),
-                                        certificateContent: Self.certificateContent(from: attributes))
+                                        certificateContent: Self.certificateContent(from: attributes) ?? Self.certificateContent(from: item))
         }
         AppLog.info("devservices", "证书列表：\(certificates.count) 张，其中 \(certificates.filter { $0.certificateContent != nil }.count) 张带内容")
         return certificates
@@ -150,7 +171,7 @@ actor DeveloperServicesClient {
                                       teamID: teamID)
         let entry = (response["certRequest"] as? [String: Any]) ?? response
         let attributes = entry["attributes"] as? [String: Any] ?? entry
-        guard let content = Self.certificateContent(from: attributes) else {
+        guard let content = Self.certificateContent(from: attributes) ?? Self.certificateContent(from: entry) else {
             let serial = (attributes["serialNumber"] as? String) ?? (attributes["serialNum"] as? String) ?? ""
             AppLog.warn("devservices", "submitDevelopmentCSR 响应缺少证书内容，回退证书列表查找（serial \(serial)）")
             let certificates = try await listCertificates(teamID: teamID)
