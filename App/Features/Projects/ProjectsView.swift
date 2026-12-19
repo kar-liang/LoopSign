@@ -254,7 +254,6 @@ struct ProjectsView: View {
                     .lineLimit(1)
                 HStack(spacing: 6) {
                     GlassPill(text: "v\(project.version)", tint: LSTheme.indigo)
-                    GlassPill(text: "插件 \(project.pluginCount)", tint: LSTheme.teal)
                     if project.hasWatchApp {
                         GlassPill(text: "Watch", tint: LSTheme.amber)
                     }
@@ -268,6 +267,8 @@ struct ProjectsView: View {
                 Text(byteString(project.size))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(Color.lsSecondaryText)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 if !selectionMode && !reorderMode {
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
