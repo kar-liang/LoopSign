@@ -15,6 +15,8 @@ struct ProjectDetailView: View {
     @State private var resultMessage: String?
     @State private var resultSuccess = false
     @State private var showReplaceConfirm = false
+    @State private var settings = ProjectSignSettings()
+    @State private var settingsLoaded = false
 
     private var signedRecord: SignedAppRecord? {
         store.records.first { $0.bundleID == project.bundleID }
@@ -36,6 +38,7 @@ struct ProjectDetailView: View {
             VStack(spacing: LSTheme.stackSpacing) {
                 headerCard
                 infoCard
+                signSettingsCard
                 readinessCard
                 if let signedRecord {
                     signedCard(signedRecord)
@@ -77,6 +80,10 @@ struct ProjectDetailView: View {
             Text("设备上已有一个其他签名方安装的同名应用，系统拒绝直接覆盖。删除旧包后重装会丢失该应用的本地数据（账号侧数据不受影响）。")
         }
         .onAppear {
+            if !settingsLoaded {
+                settings = project.signSettings ?? ProjectSignSettings()
+                settingsLoaded = true
+            }
             Task { await vpn.refresh() }
         }
     }
@@ -124,6 +131,86 @@ struct ProjectDetailView: View {
         .glassCard(cornerRadius: LSTheme.cornerL)
     }
 
+    private var signSettingsCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            GlassSectionHeader(title: "签名设置", subtitle: "留空用原包值；改动在签名时生效，续签沿用同一套")
+
+            settingsField(title: "自定义 Bundle ID",
+                          placeholder: project.bundleID,
+                          text: $settings.customBundleID,
+                          hint: "改成其他签名工具的带后缀 ID 可覆盖其副本并保留数据")
+            settingsField(title: "应用名",
+                          placeholder: project.appName,
+                          text: $settings.customAppName,
+                          hint: nil)
+            settingsField(title: "输出文件名",
+                          placeholder: "自动生成（不含 .ipa）",
+                          text: $settings.outputFileName,
+                          hint: nil)
+
+            settingsToggle(title: "开启文件访问",
+                           subtitle: "在「文件」App 中可见应用文档",
+                           isOn: $settings.enableFileSharing)
+            settingsToggle(title: "移除应用跳转",
+                           subtitle: "删除 URL Scheme，其他应用无法唤起它",
+                           isOn: $settings.removeURLSchemes)
+            settingsToggle(title: "修复文件导入",
+                           subtitle: "修复类型声明冲突，让文件导入/打开正常",
+                           isOn: $settings.fixFileImport)
+
+            Divider().opacity(0.4)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("签名账号").font(.subheadline.weight(.medium))
+                    Text(account.isAuthenticated ? account.account : "未登录，去「设置」登录")
+                        .font(.caption2)
+                        .foregroundStyle(Color.lsSecondaryText)
+                }
+                Spacer()
+            }
+            if account.teams.count > 1 {
+                Picker("开发团队", selection: Binding(get: { account.selectedTeamID }, set: { account.selectedTeamID = $0 })) {
+                    ForEach(account.teams, id: \.teamID) { team in
+                        Text(team.name).tag(team.teamID)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+        }
+        .padding(LSTheme.cardPadding)
+        .glassCard(cornerRadius: LSTheme.cornerL)
+    }
+
+    private func settingsField(title: String, placeholder: String, text: Binding<String>, hint: String?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.subheadline.weight(.medium))
+            TextField(placeholder, text: text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.footnote.monospaced())
+                .padding(10)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            if let hint {
+                Text(hint)
+                    .font(.caption2)
+                    .foregroundStyle(Color.lsSecondaryText)
+            }
+        }
+    }
+
+    private func settingsToggle(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.medium))
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(Color.lsSecondaryText)
+            }
+        }
+        .tint(LSTheme.teal)
+    }
+
     private var readinessCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             GlassSectionHeader(title: "签名环境")
@@ -157,6 +244,14 @@ struct ProjectDetailView: View {
                     .foregroundStyle(LSTheme.rose)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            ShareLink(item: URL(fileURLWithPath: record.signedIPAPath)) {
+                Label("导出已签名 IPA", systemImage: "square.and.arrow.up")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .disabled(!FileManager.default.fileExists(atPath: record.signedIPAPath))
         }
         .padding(LSTheme.cardPadding)
         .glassCard(cornerRadius: LSTheme.cornerL)
@@ -209,9 +304,11 @@ struct ProjectDetailView: View {
         resultMessage = nil
         showReplaceConfirm = false
         do {
+            model.projectStore.updateSettings(id: project.id, settings)
             let record = try await engine.signAndInstall(ipaURL: project.fileURL,
                                                          appleID: account.account,
                                                          teamID: teamID,
+                                                         settings: settings,
                                                          replaceDifferentTeam: replaceDifferentTeam)
             resultSuccess = true
             resultMessage = "「\(record.name)」签名并安装完成，有效期至 \(RenewalEngine.dateText(record.profileExpiresAt))。"

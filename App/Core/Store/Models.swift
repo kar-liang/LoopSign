@@ -34,6 +34,8 @@ struct SignedAppRecord: Codable, Identifiable, Hashable {
     var renewalCount: Int = 0
     var lastRenewalError: String? = nil
     var lastRenewalAttemptAt: Date? = nil
+    /// 首次签名时用的项目签名设置，续签按同一套改包。
+    var signSettings: ProjectSignSettings? = nil
 
     var nextRenewalAt: Date {
         profileExpiresAt.addingTimeInterval(-RenewalPolicy.leadTime)

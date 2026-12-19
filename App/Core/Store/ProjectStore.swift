@@ -27,6 +27,8 @@ struct ProjectRecord: Codable, Identifiable, Hashable {
     var importedAt: Date = Date()
     /// 相对路径的图标 PNG（Projects/Icons/<uuid>.png），提取不到为 nil
     var iconRelativePath: String?
+    /// 详情页的签名设置（Bundle ID、应用名等），续签复用。
+    var signSettings: ProjectSignSettings?
 
     var fileURL: URL { SharedContainer.rootURL.appendingPathComponent(relativePath) }
     var iconURL: URL? { iconRelativePath.map { SharedContainer.rootURL.appendingPathComponent($0) } }
@@ -132,6 +134,12 @@ final class ProjectStore {
         }
     }
 
+    func updateSettings(id: UUID, _ settings: ProjectSignSettings) {
+        guard let index = projects.firstIndex(where: { $0.id == id }) else { return }
+        projects[index].signSettings = settings
+        persist()
+    }
+
     func delete(_ project: ProjectRecord) {
         try? FileManager.default.removeItem(at: project.fileURL)
         if let iconURL = project.iconURL { try? FileManager.default.removeItem(at: iconURL) }
@@ -221,6 +229,8 @@ final class ProjectStore {
             let metadata = try IPAInspector.inspect(url: destination)
             let extracted = IPAIconExtractor.extract(from: destination)
             var iconRelativePath: String?
+    /// 详情页的签名设置（Bundle ID、应用名等），续签复用。
+    var signSettings: ProjectSignSettings?
             if let iconData = extracted.iconData {
                 let iconURL = iconsDirectory.appendingPathComponent("\(id.uuidString).png")
                 try iconData.write(to: iconURL, options: [.atomic])

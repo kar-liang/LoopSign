@@ -113,7 +113,9 @@ final class RenewalEngine {
 
         do {
             let inputURL = try originalURL(for: updated)
-            let result = try await prepareSignedIPA(appleID: updated.appleID, bundleID: updated.bundleID, inputURL: inputURL)
+            let modified = try IPAModifier.apply(settings: updated.signSettings ?? ProjectSignSettings(), to: inputURL)
+            defer { if modified.isTemporary { try? FileManager.default.removeItem(at: modified.url) } }
+            let result = try await prepareSignedIPA(appleID: updated.appleID, bundleID: updated.bundleID, inputURL: modified.url, outputFileName: updated.signSettings?.outputFileName ?? "")
 
             progress = Progress(recordID: record.id, appName: record.name, phase: .installing, detail: "覆盖安装到设备")
             try await installer.install(ipaURL: result.signedURL, bundleID: updated.bundleID) { [weak self] text in
@@ -143,17 +145,19 @@ final class RenewalEngine {
     // MARK: - 首次 ID 签
 
     /// 导入 IPA → 申请证书/描述文件 → 重签名 → 安装 → 建立续签记录。
-    func signAndInstall(ipaURL: URL, appleID: String, teamID: String, replaceDifferentTeam: Bool = false) async throws -> SignedAppRecord {
+    func signAndInstall(ipaURL: URL, appleID: String, teamID: String, settings: ProjectSignSettings = ProjectSignSettings(), replaceDifferentTeam: Bool = false) async throws -> SignedAppRecord {
         guard !isRunning else { throw AppleAuthError.protocolError("已有签名任务在运行，请等它完成。") }
         isRunning = true
         defer { isRunning = false; lastRunAt = Date() }
 
-        let metadata = try IPAInspector.inspect(url: ipaURL)
+        let modified = try IPAModifier.apply(settings: settings, to: ipaURL)
+        defer { if modified.isTemporary { try? FileManager.default.removeItem(at: modified.url) } }
+        let metadata = modified.metadata
         progress = Progress(recordID: nil, appName: metadata.appName, phase: .preparing, detail: "检查签名环境")
         try await ensureTransportReady()
         guard !teamID.isEmpty else { throw AppleAuthError.protocolError("未选择开发团队") }
 
-        let result = try await prepareSignedIPA(appleID: appleID, bundleID: metadata.bundleID, inputURL: ipaURL)
+        let result = try await prepareSignedIPA(appleID: appleID, bundleID: metadata.bundleID, inputURL: modified.url, outputFileName: settings.outputFileName)
 
         progress = Progress(recordID: nil, appName: metadata.appName, phase: .installing, detail: "安装到设备")
         try await installer.install(ipaURL: result.signedURL, bundleID: metadata.bundleID, replaceDifferentTeam: replaceDifferentTeam) { [weak self] text in
@@ -173,6 +177,7 @@ final class RenewalEngine {
                                      profileName: result.profile.name,
                                      signedAt: Date(),
                                      profileExpiresAt: result.profile.expirationDate)
+        record.signSettings = settings
         if let existing {
             record.id = existing.id
             record.renewalCount = existing.renewalCount
@@ -220,15 +225,15 @@ final class RenewalEngine {
     }
 
     /// 准备签名：开发者服务 401/403 时静默重登一次后重试（令牌过期自愈）。
-    private func prepareSignedIPA(appleID: String, bundleID: String, inputURL: URL) async throws -> SignedResult {
+    private func prepareSignedIPA(appleID: String, bundleID: String, inputURL: URL, outputFileName: String = "") async throws -> SignedResult {
         do {
-            return try await prepareSignedIPAOnce(appleID: appleID, bundleID: bundleID, inputURL: inputURL)
+            return try await prepareSignedIPAOnce(appleID: appleID, bundleID: bundleID, inputURL: inputURL, outputFileName: outputFileName)
         } catch DeveloperServicesError.unauthorized {
             AppLog.warn("renewal", "开发者服务令牌失效，静默重登后重试签名准备")
             guard await account.refreshAfterUnauthorized() else {
                 throw DeveloperServicesError.unauthorized
             }
-            return try await prepareSignedIPAOnce(appleID: appleID, bundleID: bundleID, inputURL: inputURL)
+            return try await prepareSignedIPAOnce(appleID: appleID, bundleID: bundleID, inputURL: inputURL, outputFileName: outputFileName)
         }
     }
 
@@ -260,7 +265,7 @@ final class RenewalEngine {
         return appIDs.first { $0.identifier.caseInsensitiveCompare(bundleID) == .orderedSame }
     }
 
-    private func prepareSignedIPAOnce(appleID: String, bundleID: String, inputURL: URL) async throws -> SignedResult {
+    private func prepareSignedIPAOnce(appleID: String, bundleID: String, inputURL: URL, outputFileName: String = "") async throws -> SignedResult {
         guard let token = account.token else { throw AppleAuthError.invalidCredentials }
         let developer = account.makeDeveloperClient(token: token)
 
@@ -320,7 +325,10 @@ final class RenewalEngine {
         progress = Progress(recordID: progress?.recordID, appName: progress?.appName ?? "", phase: .signing, detail: "zsign 重签名")
         let signedDirectory = SharedContainer.rootURL.appendingPathComponent("Signed", isDirectory: true)
         try FileManager.default.createDirectory(at: signedDirectory, withIntermediateDirectories: true)
-        let outputURL = signedDirectory.appendingPathComponent("\(bundleID)-\(Int(Date().timeIntervalSince1970)).ipa")
+        let trimmedName = outputFileName.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "/", with: "_")
+        let outputURL = signedDirectory.appendingPathComponent(
+            trimmedName.isEmpty ? "\(bundleID)-\(Int(Date().timeIntervalSince1970)).ipa" : "\(trimmedName).ipa")
         let request = SigningRequest(inputURL: inputURL,
                                      outputURL: outputURL,
                                      materials: SigningMaterials(certificatePEM: identity.certificatePEM,
