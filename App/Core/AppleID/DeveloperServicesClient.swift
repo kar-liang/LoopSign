@@ -125,7 +125,7 @@ actor DeveloperServicesClient {
             URLQueryItem(name: "filter[certificateType]", value: "IOS_DEVELOPMENT"),
         ]
         let query = components.query ?? ""
-        guard let url = URL(string: "\(ProtocolConstants.servicesBase)certificates?clientId=\(ProtocolConstants.clientID)") else {
+        guard let url = URL(string: "\(ProtocolConstants.servicesBase)certificates") else {
             throw AppleAuthError.network("无效地址 certificates")
         }
         var request = URLRequest(url: url)
@@ -341,7 +341,8 @@ actor DeveloperServicesClient {
                 AppLog.warn("devservices", "HTTP \(http.statusCode)，登录态失效")
                 throw DeveloperServicesError.unauthorized
             }
-            AppLog.error("devservices", "HTTP \(http.statusCode)")
+            let bodyText = String(data: data, encoding: .utf8) ?? ""
+            AppLog.error("devservices", "HTTP \(http.statusCode)：\(String(bodyText.prefix(400)))")
             throw DeveloperServicesError.http(http.statusCode)
         }
         return (data, response)
