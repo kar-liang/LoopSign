@@ -196,6 +196,32 @@ final class InstallationProxyClient: @unchecked Sendable {
         }
     }
 
+    /// 设备上已有其他签名方的同名应用时，installd 以此错误拒绝覆盖安装
+    /// （application-identifier 前缀不一致；2026-12-19 真机：证书签漫画坞
+    /// D93J85BEQB.app.rain8097.diamond3440 vs 备用 ID 5W8PMY6U2F.com.karliang.mangadock）。
+    /// Install 与 Upgrade 同样受此校验，换命令绕不过，只能先卸载旧包再装。
+    static func isTeamMismatch(_ detail: String) -> Bool {
+        detail.contains("MismatchedApplicationIdentifierEntitlement")
+    }
+
+    /// 卸载已装应用（instproxy Uninstall）。破坏性操作：应用数据随卸载删除，
+    /// 只允许在用户明确确认「替换异签名旧包」后调用。
+    func uninstall(bundleId: String) async throws {
+        try await RSDServiceConnection.sendPlist([
+            "Command": "Uninstall",
+            "ApplicationIdentifier": bundleId,
+        ], over: stream)
+        while true {
+            let res = try await withStreamTimeout(120, stream: stream, label: "卸载进度") {
+                try await RSDServiceConnection.readPlist(over: self.stream)
+            }
+            if let err = Self.installErrorText(res) {
+                throw RemoteXPC.XPCError.installFailed(err)
+            }
+            if (res["Status"] as? String) == "Complete" { return }
+        }
+    }
+
     func lookup(bundleIds: [String]) async throws -> [String: Any] {
         try await RSDServiceConnection.sendPlist([
             "Command": "Lookup",

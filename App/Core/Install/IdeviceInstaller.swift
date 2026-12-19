@@ -23,6 +23,10 @@ final class IdeviceInstaller: InstallService {
     }
 
     func install(ipaURL: URL, bundleID: String, progress: @escaping @MainActor (String) -> Void) async throws {
+        try await install(ipaURL: ipaURL, bundleID: bundleID, replaceDifferentTeam: false, progress: progress)
+    }
+
+    func install(ipaURL: URL, bundleID: String, replaceDifferentTeam: Bool, progress: @escaping @MainActor (String) -> Void) async throws {
         guard vpn.status == .connected else { throw InstallError.loopbackNotConnected }
         guard let material = pairing.material else {
             if pairing.info?.kind == .legacy {
@@ -41,7 +45,7 @@ final class IdeviceInstaller: InstallService {
                 let afcStream = try await session.serviceStream(named: RSDInstallSession.afcServiceName)
                 let instStream = try await session.serviceStream(named: RSDInstallSession.installationProxyServiceName)
                 let flow = InstallFlow(afcStream: afcStream, installationProxyStream: instStream)
-                try await flow.run(ipaURL: ipaURL, bundleID: bundleID) { text in
+                try await flow.run(ipaURL: ipaURL, bundleID: bundleID, replaceDifferentTeam: replaceDifferentTeam) { text in
                     Task { @MainActor in progress(text) }
                 }
                 return
@@ -160,6 +164,9 @@ final class IdeviceInstaller: InstallService {
         case let xpc as RemoteXPC.XPCError:
             switch xpc {
             case .installFailed(let detail):
+                if InstallationProxyClient.isTeamMismatch(detail) {
+                    return .rejected("设备上已有其他签名方的同名应用，iOS 不允许覆盖安装（application-identifier 不一致）。如需接管，请在签名页确认「删除旧包并重装」，旧包数据将随卸载丢失。原始信息：\(detail)")
+                }
                 return .rejected(detail)
             case .serviceNotFound(let name):
                 return .protocolError("RSD 服务表里没有 \(name)（服务清单已写入日志）。若电脑连着 Xcode/调试连接，请断开后重试。")

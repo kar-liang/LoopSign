@@ -143,7 +143,7 @@ final class RenewalEngine {
     // MARK: - 首次 ID 签
 
     /// 导入 IPA → 申请证书/描述文件 → 重签名 → 安装 → 建立续签记录。
-    func signAndInstall(ipaURL: URL, appleID: String, teamID: String) async throws -> SignedAppRecord {
+    func signAndInstall(ipaURL: URL, appleID: String, teamID: String, replaceDifferentTeam: Bool = false) async throws -> SignedAppRecord {
         guard !isRunning else { throw AppleAuthError.protocolError("已有签名任务在运行，请等它完成。") }
         isRunning = true
         defer { isRunning = false; lastRunAt = Date() }
@@ -156,7 +156,7 @@ final class RenewalEngine {
         let result = try await prepareSignedIPA(appleID: appleID, bundleID: metadata.bundleID, inputURL: ipaURL)
 
         progress = Progress(recordID: nil, appName: metadata.appName, phase: .installing, detail: "安装到设备")
-        try await installer.install(ipaURL: result.signedURL, bundleID: metadata.bundleID) { [weak self] text in
+        try await installer.install(ipaURL: result.signedURL, bundleID: metadata.bundleID, replaceDifferentTeam: replaceDifferentTeam) { [weak self] text in
             self?.progress = Progress(recordID: nil, appName: metadata.appName, phase: .installing, detail: text)
         }
 
@@ -185,6 +185,31 @@ final class RenewalEngine {
                           success: true)
         progress = Progress(recordID: record.id, appName: record.name, phase: .finished, detail: "签名并安装完成")
         return record
+    }
+
+    // MARK: - 重新安装已签包
+
+    /// 把已保存的已签名 IPA 直接装回设备（不重新签名，不改变有效期）。
+    func installSigned(_ record: SignedAppRecord) async {
+        guard !isRunning else { return }
+        isRunning = true
+        defer { isRunning = false; lastRunAt = Date() }
+        progress = Progress(recordID: record.id, appName: record.name, phase: .installing, detail: "重新安装已签名包")
+        do {
+            try await ensureTransportReady()
+            let signedURL = URL(fileURLWithPath: record.signedIPAPath)
+            guard FileManager.default.fileExists(atPath: signedURL.path) else {
+                throw SigningError.invalidInput("已签名 IPA 文件不存在，请重新签名。")
+            }
+            try await installer.install(ipaURL: signedURL, bundleID: record.bundleID) { [weak self] text in
+                self?.progress = Progress(recordID: record.id, appName: record.name, phase: .installing, detail: text)
+            }
+            store.appendEvent(appName: record.name, message: "重新安装成功", success: true)
+            progress = Progress(recordID: record.id, appName: record.name, phase: .finished, detail: "重新安装完成")
+        } catch {
+            store.appendEvent(appName: record.name, message: "重新安装失败：\(error.localizedDescription)", success: false)
+            progress = Progress(recordID: record.id, appName: record.name, phase: .failed(error.localizedDescription), detail: error.localizedDescription)
+        }
     }
 
     // MARK: - 公共步骤

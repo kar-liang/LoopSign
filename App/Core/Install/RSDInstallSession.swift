@@ -108,7 +108,10 @@ struct InstallFlow {
     let afcStream: ByteStream
     let installationProxyStream: ByteStream
 
-    func run(ipaURL: URL, bundleID: String, progress: @escaping @Sendable (String) -> Void) async throws {
+    /// replaceDifferentTeam：设备上已有其他签名方的同名应用被 installd 拒绝覆盖时，
+    /// 是否先卸载旧包再装（旧包数据随卸载删除）。默认 false——只在用户于界面
+    /// 明确确认后才传 true；后台续签永不自动替换。
+    func run(ipaURL: URL, bundleID: String, replaceDifferentTeam: Bool = false, progress: @escaping @Sendable (String) -> Void) async throws {
         var installSent = false
         var stagedPath: String?
         // AFCClient 先建好（构造不发 IO），失败清理时复用同一实例，保持包序号连续。
@@ -140,15 +143,35 @@ struct InstallFlow {
                     progress("安装中 \(percent)%")
                 }
             } catch let error as RemoteXPC.XPCError {
-                guard case .installFailed(let detail) = error, detail.contains("MissingPackagePath") else { throw error }
-                AppLog.warn("install", "暂存包已被设备消费（\(detail)），重新上传后重试安装")
-                let retryPath = "PublicStaging/\(bundleID)-\(UUID().uuidString).ipa"
-                stagedPath = retryPath
-                try await afc.upload(fileURL: ipaURL, to: retryPath) { fraction in
-                    progress("上传安装包 \(Int((fraction * 100).rounded()))%")
-                }
-                try await instProxy.install(packagePath: retryPath, bundleId: bundleID, upgrade: false) { percent in
-                    progress("安装中 \(percent)%")
+                guard case .installFailed(let detail) = error else { throw error }
+                if InstallationProxyClient.isTeamMismatch(detail) {
+                    // 异签名旧包：Install 同样过不了 installd 的 application-identifier
+                    // 校验。未获用户确认时原样抛错（界面据此弹「删除旧包并重装」确认）；
+                    // 已确认则卸载旧包、重传暂存包再装。
+                    guard replaceDifferentTeam else { throw error }
+                    AppLog.warn("install", "异签名旧包已被用户确认替换（\(detail)），卸载旧包后重装")
+                    progress("删除异签名旧包…")
+                    try await instProxy.uninstall(bundleId: bundleID)
+                    let retryPath = "PublicStaging/\(bundleID)-\(UUID().uuidString).ipa"
+                    stagedPath = retryPath
+                    try await afc.upload(fileURL: ipaURL, to: retryPath) { fraction in
+                        progress("上传安装包 \(Int((fraction * 100).rounded()))%")
+                    }
+                    try await instProxy.install(packagePath: retryPath, bundleId: bundleID, upgrade: false) { percent in
+                        progress("安装中 \(percent)%")
+                    }
+                } else if detail.contains("MissingPackagePath") {
+                    AppLog.warn("install", "暂存包已被设备消费（\(detail)），重新上传后重试安装")
+                    let retryPath = "PublicStaging/\(bundleID)-\(UUID().uuidString).ipa"
+                    stagedPath = retryPath
+                    try await afc.upload(fileURL: ipaURL, to: retryPath) { fraction in
+                        progress("上传安装包 \(Int((fraction * 100).rounded()))%")
+                    }
+                    try await instProxy.install(packagePath: retryPath, bundleId: bundleID, upgrade: false) { percent in
+                        progress("安装中 \(percent)%")
+                    }
+                } else {
+                    throw error
                 }
             }
 
@@ -158,7 +181,7 @@ struct InstallFlow {
                 throw RemoteXPC.XPCError.installFailed("安装代理报告完成，但查询不到 \(bundleID)")
             }
             AppLog.info("install", "安装确认成功：\(bundleID)")
-            await cleanup(afc: afc, path: path)
+            await cleanup(afc: afc, path: stagedPath ?? path)
         } catch {
             if let stagedPath {
                 await cleanup(afc: afc, path: stagedPath)
