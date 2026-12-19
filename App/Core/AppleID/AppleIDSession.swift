@@ -28,13 +28,27 @@ final class AppleIDSession {
     /// 双重认证过程中的错误提示（验证码错误等），不退出 2FA 流程。
     private(set) var twoFactorError: String?
     private(set) var teamLoadState: TeamLoadState = .idle
+    /// 已添加的账号条目（多账号：每账号独立会话/密码/团队，当前活动账号见 account）。
+    struct AccountEntry: Codable, Identifiable, Hashable {
+        var appleID: String
+        var teamID: String = ""
+        var addedAt: Date = Date()
+        var id: String { appleID }
+    }
+
+    private(set) var accounts: [AccountEntry] = []
     private(set) var account: String = ""
     private(set) var token: AppleIDSessionToken?
     private(set) var teams: [DeveloperTeam] = []
     private var isLoadingTeams = false
     private var loginInFlight = false
     var selectedTeamID: String = "" {
-        didSet { SharedContainer.defaults.set(selectedTeamID, forKey: "appleid.team") }
+        didSet {
+            if let index = accounts.firstIndex(where: { $0.appleID == account }) {
+                accounts[index].teamID = selectedTeamID
+                persistAccounts()
+            }
+        }
     }
 
     private let anisette: AnisetteVault
@@ -78,38 +92,112 @@ final class AppleIDSession {
 
     // MARK: - Session restore
 
+    private func sessionKey(_ appleID: String) -> String { "session.\(appleID)" }
+    private func passwordKey(_ appleID: String) -> String { "password.\(appleID)" }
+
+    private func persistAccounts() {
+        if let data = try? JSONEncoder().encode(accounts) {
+            SharedContainer.defaults.set(data, forKey: "appleid.accounts")
+        }
+        SharedContainer.defaults.set(account, forKey: "appleid.active")
+    }
+
     private func restore() {
-        account = SharedContainer.defaults.string(forKey: "appleid.account") ?? ""
-        selectedTeamID = SharedContainer.defaults.string(forKey: "appleid.team") ?? ""
+        if let data = SharedContainer.defaults.data(forKey: "appleid.accounts"),
+           let decoded = try? JSONDecoder().decode([AccountEntry].self, from: data) {
+            accounts = decoded
+        }
+        // 单账号旧版迁移：把旧钥匙串条目搬到按账号命名的键下
+        if accounts.isEmpty {
+            let legacy = SharedContainer.defaults.string(forKey: "appleid.account") ?? ""
+            if !legacy.isEmpty {
+                if let data = KeychainStore.get(service: keychainService, account: "session") {
+                    try? KeychainStore.set(data, service: keychainService, account: sessionKey(legacy))
+                }
+                if let data = KeychainStore.get(service: keychainService, account: "password") {
+                    try? KeychainStore.set(data, service: keychainService, account: passwordKey(legacy))
+                }
+                accounts = [AccountEntry(appleID: legacy,
+                                         teamID: SharedContainer.defaults.string(forKey: "appleid.team") ?? "")]
+            }
+        }
+        let active = SharedContainer.defaults.string(forKey: "appleid.active") ?? ""
+        account = accounts.contains(where: { $0.appleID == active }) ? active : (accounts.first?.appleID ?? "")
+        loadActiveSession()
+    }
+
+    private func loadActiveSession() {
+        token = nil
+        teams = []
+        teamLoadState = .idle
+        selectedTeamID = accounts.first(where: { $0.appleID == account })?.teamID ?? ""
+        guard !account.isEmpty else { state = .idle; return }
         if SharedContainer.defaults.integer(forKey: tokenVersionKey) == currentTokenVersion,
-           let data = KeychainStore.get(service: keychainService, account: "session"),
+           let data = KeychainStore.get(service: keychainService, account: sessionKey(account)),
            let saved = try? JSONDecoder().decode(AppleIDSessionToken.self, from: data) {
             token = saved
-            if !saved.appleID.isEmpty { account = saved.appleID }
             state = .authenticated
             return
         }
         // 旧版令牌没有 Xcode 开发者服务令牌（会 401）：丢弃会话，保留密码，静默重登一次
-        KeychainStore.delete(service: keychainService, account: "session")
-        if !account.isEmpty, storedPassword() != nil, loginGuard.canAttempt(manual: false) {
+        KeychainStore.delete(service: keychainService, account: sessionKey(account))
+        state = .idle
+        if storedPassword() != nil, loginGuard.canAttempt(manual: false) {
             state = .authenticating
             Task { _ = await silentRelogin() }
         }
     }
 
+    /// 切换活动账号：加载该账号的会话与团队（无会话时尝试静默重登）。
+    func activate(appleID: String) {
+        guard accounts.contains(where: { $0.appleID == appleID }) else { return }
+        guard appleID != account || token == nil else { return }
+        account = appleID
+        persistAccounts()
+        loadActiveSession()
+        if token != nil {
+            Task { await loadTeams() }
+        }
+    }
+
+    func hasAccount(_ appleID: String) -> Bool {
+        accounts.contains(where: { $0.appleID == appleID })
+    }
+
+    /// 删除账号：清掉其钥匙串会话与密码；删的是活动账号时切到剩余第一个。
+    func removeAccount(appleID: String) {
+        KeychainStore.delete(service: keychainService, account: sessionKey(appleID))
+        KeychainStore.delete(service: keychainService, account: passwordKey(appleID))
+        accounts.removeAll { $0.appleID == appleID }
+        if account == appleID {
+            account = accounts.first?.appleID ?? ""
+            loadActiveSession()
+            if token != nil { Task { await loadTeams() } }
+        }
+        persistAccounts()
+        AppLog.info("auth", "已删除账号：\(appleID)")
+    }
+
     private func persist(token: AppleIDSessionToken, password: String?) {
         if let data = try? JSONEncoder().encode(token) {
-            try? KeychainStore.set(data, service: keychainService, account: "session")
+            try? KeychainStore.set(data, service: keychainService, account: sessionKey(token.appleID))
         }
         if let password, let passwordData = password.data(using: .utf8) {
-            try? KeychainStore.set(passwordData, service: keychainService, account: "password")
+            try? KeychainStore.set(passwordData, service: keychainService, account: passwordKey(token.appleID))
         }
-        SharedContainer.defaults.set(token.appleID, forKey: "appleid.account")
+        account = token.appleID
+        if let index = accounts.firstIndex(where: { $0.appleID == token.appleID }) {
+            accounts[index].teamID = selectedTeamID
+        } else {
+            accounts.append(AccountEntry(appleID: token.appleID, teamID: selectedTeamID))
+        }
+        persistAccounts()
         SharedContainer.defaults.set(currentTokenVersion, forKey: tokenVersionKey)
     }
 
     func storedPassword() -> String? {
-        guard let data = KeychainStore.get(service: keychainService, account: "password") else { return nil }
+        guard !account.isEmpty,
+              let data = KeychainStore.get(service: keychainService, account: passwordKey(account)) else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
@@ -194,7 +282,7 @@ final class AppleIDSession {
         loginGuard.recordFailure(kind)
         if kind == .locked {
             // 锁号通常意味着密码已变更或账号被风控：删已存密码，避免后台反复拿旧密码尝试
-            KeychainStore.delete(service: keychainService, account: "password")
+            KeychainStore.delete(service: keychainService, account: passwordKey(account))
             AppLog.error("auth", "账号被锁/限流，已删除已存密码并暂停登录 1 小时")
         } else {
             AppLog.error("auth", "登录失败（\(kind.storageKey)）：\(error.localizedDescription)")
@@ -280,7 +368,7 @@ final class AppleIDSession {
             guard self.token == token || self.token != nil else { return }
             teams = loaded
             if selectedTeamID.isEmpty || !loaded.contains(where: { $0.teamID == selectedTeamID }) {
-                let preferred = SharedContainer.defaults.string(forKey: "appleid.team") ?? ""
+                let preferred = accounts.first(where: { $0.appleID == account })?.teamID ?? ""
                 selectedTeamID = loaded.first(where: { $0.teamID == preferred })?.teamID ?? loaded.first?.teamID ?? ""
             }
             teamLoadState = loaded.isEmpty ? .empty : .loaded
@@ -309,15 +397,12 @@ final class AppleIDSession {
     // MARK: - Sign out
 
     func signOut() {
-        KeychainStore.delete(service: keychainService, account: "session")
-        KeychainStore.delete(service: keychainService, account: "password")
-        SharedContainer.defaults.removeObject(forKey: "appleid.account")
+        KeychainStore.delete(service: keychainService, account: sessionKey(account))
+        KeychainStore.delete(service: keychainService, account: passwordKey(account))
         token = nil
         teams = []
-        selectedTeamID = ""
         state = .idle
         teamLoadState = .idle
-        SharedContainer.defaults.removeObject(forKey: tokenVersionKey)
         Task { await client.reset() }
         AppLog.info("auth", "已退出登录")
     }

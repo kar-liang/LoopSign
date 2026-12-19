@@ -8,6 +8,8 @@ struct AccountSection: View {
     @State private var passwordInput = ""
     @State private var codeInput = ""
     @State private var selectedPhoneID: Int?
+    @State private var addingAccount = false
+    @State private var pendingRemove: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -26,7 +28,10 @@ struct AccountSection: View {
                 }
             }
 
-            if account.isAuthenticated {
+            if !account.accounts.isEmpty {
+                accountList
+            }
+            if account.isAuthenticated && !addingAccount {
                 signedInContent
             } else {
                 switch account.state {
@@ -41,6 +46,64 @@ struct AccountSection: View {
         .glassCard(cornerRadius: LSTheme.cornerL)
         .onAppear {
             if appleIDInput.isEmpty { appleIDInput = account.account }
+        }
+        .onChange(of: account.isAuthenticated) { _, authenticated in
+            if authenticated { addingAccount = false }
+        }
+    }
+
+    private var accountList: some View {
+        VStack(spacing: 8) {
+            ForEach(account.accounts) { entry in
+                HStack(spacing: 10) {
+                    Image(systemName: entry.appleID == account.account ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(entry.appleID == account.account ? LSTheme.mint : Color.lsSecondaryText)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(entry.appleID)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                        Text(entry.appleID == account.account ? "当前账号" : "点按切换")
+                            .font(.caption2)
+                            .foregroundStyle(Color.lsSecondaryText)
+                    }
+                    Spacer()
+                    Button(role: .destructive) {
+                        pendingRemove = entry.appleID
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .font(.subheadline)
+                }
+                .padding(10)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    addingAccount = false
+                    account.activate(appleID: entry.appleID)
+                }
+            }
+            Button {
+                addingAccount = true
+                appleIDInput = ""
+                passwordInput = ""
+            } label: {
+                Label("添加账号", systemImage: "person.badge.plus")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(LSTheme.indigo.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
+        .confirmationDialog("删除这个账号？",
+                            isPresented: Binding(get: { pendingRemove != nil }, set: { if !$0 { pendingRemove = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除账号", role: .destructive) {
+                if let pendingRemove { account.removeAccount(appleID: pendingRemove) }
+                pendingRemove = nil
+            }
+            Button("取消", role: .cancel) { pendingRemove = nil }
+        } message: {
+            Text("该账号的登录会话与已存密码会被清除；用它签的应用将无法自动续签，直到重新添加。")
         }
     }
 

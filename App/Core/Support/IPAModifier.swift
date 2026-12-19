@@ -15,12 +15,31 @@ struct ProjectSignSettings: Codable, Equatable, Hashable, Sendable {
     /// 修复文件导入：移除毒化类型匹配的 com.apple.itunes.ipa 导入类型重声明，
     /// 并在缺失时补通用文档类型（2026-12-18 选择器全灰的同款坑）。
     var fixFileImport: Bool = false
+    /// 本项目固定使用的开发团队；留空跟随账号当前选中的团队。
+    var teamID: String = ""
+    /// 本项目固定使用的签名账号；留空用当前活动账号。
+    var appleID: String = "" 
 
     var hasEdits: Bool {
         !customBundleID.trimmingCharacters(in: .whitespaces).isEmpty
             || !customAppName.trimmingCharacters(in: .whitespaces).isEmpty
             || enableFileSharing || removeURLSchemes || fixFileImport
     }
+
+    /// 旧版 JSON 缺新字段时回退默认值，避免整份 projects.json 解码失败丢项目。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        customBundleID = try container.decodeIfPresent(String.self, forKey: .customBundleID) ?? ""
+        customAppName = try container.decodeIfPresent(String.self, forKey: .customAppName) ?? ""
+        outputFileName = try container.decodeIfPresent(String.self, forKey: .outputFileName) ?? ""
+        enableFileSharing = try container.decodeIfPresent(Bool.self, forKey: .enableFileSharing) ?? false
+        removeURLSchemes = try container.decodeIfPresent(Bool.self, forKey: .removeURLSchemes) ?? false
+        fixFileImport = try container.decodeIfPresent(Bool.self, forKey: .fixFileImport) ?? false
+        teamID = try container.decodeIfPresent(String.self, forKey: .teamID) ?? ""
+        appleID = try container.decodeIfPresent(String.self, forKey: .appleID) ?? ""
+    }
+
+    init() {}
 
     func effectiveBundleID(original: String) -> String {
         let custom = customBundleID.trimmingCharacters(in: .whitespaces)

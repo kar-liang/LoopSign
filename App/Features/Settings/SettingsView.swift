@@ -25,15 +25,27 @@ struct SettingsView: View {
         ScrollView {
             VStack(spacing: LSTheme.stackSpacing) {
                 header
-                AccountSection()
-                LoopbackSection()
-                renewalSection(store: store)
-                anisetteSection(store: store)
-                backgroundSection
-                pairingSection
-                selfTestSection
-                logSection
-                aboutSection
+                SettingsGroup(title: "账号与回环", subtitle: "Apple ID 登录、团队与外部隧道状态",
+                              systemImage: "person.crop.circle", tint: LSTheme.indigo, initiallyExpanded: true) {
+                    AccountSection()
+                    LoopbackSection()
+                }
+                SettingsGroup(title: "续签", subtitle: "自动续签偏好、后台任务与 Anisette",
+                              systemImage: "arrow.triangle.2.circlepath", tint: LSTheme.teal) {
+                    renewalSection(store: store)
+                    backgroundSection
+                    anisetteSection(store: store)
+                }
+                SettingsGroup(title: "配对与自检", subtitle: "配对文件与安装链路自检",
+                              systemImage: "link", tint: LSTheme.mint) {
+                    pairingSection
+                    selfTestSection
+                }
+                SettingsGroup(title: "日志与关于", subtitle: "运行日志、版本与诊断信息",
+                              systemImage: "doc.text", tint: LSTheme.amber) {
+                    logSection
+                    aboutSection
+                }
             }
             .padding(.horizontal, LSTheme.pagePadding)
             .padding(.top, 8)
@@ -503,5 +515,68 @@ final class PinContinuationBox: @unchecked Sendable {
     func resume(returning pin: String) {
         continuation?.resume(returning: pin)
         continuation = nil
+    }
+}
+
+
+/// 设置分组：标题行可点开/收起，内容收纳在组内。
+private struct SettingsGroup<Content: View>: View {
+    let title: String
+    let subtitle: String
+    let systemImage: String
+    let tint: Color
+    @State private var expanded: Bool
+    @ViewBuilder var content: () -> Content
+
+    init(title: String, subtitle: String, systemImage: String, tint: Color,
+         initiallyExpanded: Bool = false,
+         @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.subtitle = subtitle
+        self.systemImage = systemImage
+        self.tint = tint
+        _expanded = State(initialValue: initiallyExpanded)
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(spacing: LSTheme.stackSpacing) {
+            Button {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: systemImage)
+                        .font(.headline)
+                        .foregroundStyle(tint)
+                        .frame(width: 36, height: 36)
+                        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.headline)
+                            .foregroundStyle(Color.primary)
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(Color.lsSecondaryText)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.lsSecondaryText)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .glassCard(cornerRadius: LSTheme.cornerM)
+
+            if expanded {
+                content()
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
     }
 }
