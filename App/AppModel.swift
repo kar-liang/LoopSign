@@ -37,9 +37,10 @@ final class AppModel {
         self.projectStore = ProjectStore()
         self.folderLibrary = FolderLibrary()
 
+        projectStore.appStore = store
         projectStore.migrateLegacyImports(store: store)
-        projectStore.dedupeExistingProjects(store: store)
-        projectStore.backfillMissingIcons()
+        // 图标补提取要逐个解析 IPA，放首帧后异步跑，不阻塞启动（0.2.4 审计修复）
+        Task { [weak self] in await self?.projectStore.backfillMissingIcons() }
         engine.projectSettingsProvider = { [weak self] path in
             self?.projectStore.projects.first { $0.fileURL.path == path }?.signSettings
         }

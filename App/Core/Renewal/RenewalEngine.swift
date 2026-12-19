@@ -49,15 +49,13 @@ final class RenewalEngine {
 
     // MARK: - 自动续签入口
 
+    /// 蜂窝拦截时写入续签事件的文案（去重判定也按它匹配最近一条事件）。
+    static let cellularSkipMessage = "当前为蜂窝网络且已关闭蜂窝续签，本轮自动续签已跳过"
+
     /// 检查所有到期记录并逐个续签。后台任务、回环连接、手动刷新都走这里。
     func runIfNeeded(force: Bool = false) async {
         guard !isRunning else { return }
         guard force || store.settings.autoRenewEnabled else {
-            lastRunAt = Date()
-            return
-        }
-        if !force, !store.settings.allowCellularRenewal, await NetworkReachability.isCellularOnly() {
-            AppLog.info("renewal", "当前为蜂窝网络且已关闭蜂窝续签，本轮跳过")
             lastRunAt = Date()
             return
         }
@@ -66,26 +64,39 @@ final class RenewalEngine {
             lastRunAt = Date()
             return
         }
+        if !force, !store.settings.allowCellularRenewal, await NetworkReachability.isCellularOnly() {
+            // 蜂窝拦截也要给界面反馈：更新进度文案并写一条续签事件，
+            // 否则界面停在上一轮的旧进度，用户无从知道本轮为什么没续。
+            // 事件按「最近一条同文案且在 6 小时内」去重，避免回前台/连隧道
+            // 反复触发时刷屏（事件列表本身只有 60 条上限）。
+            AppLog.info("renewal", "当前为蜂窝网络且已关闭蜂窝续签，本轮跳过（\(due.count) 个到期）")
+            progress = Progress(recordID: nil, appName: "", phase: .finished, detail: "蜂窝网络下已跳过自动续签，可在「设置」允许蜂窝续签")
+            if Self.shouldAppendCellularSkipEvent(lastEvent: store.events.first, now: Date()) {
+                store.appendEvent(appName: "自动续签", message: Self.cellularSkipMessage, success: false)
+            }
+            lastRunAt = Date()
+            return
+        }
 
         isRunning = true
-        defer { isRunning = false; lastRunAt = Date() }
+        // 逐条续签会按记录账号激活会话，整批结束后恢复续签前的当前账号，
+        // 不让后台续签把用户正在用的账号悄悄切走；defer 保证抛错/提前返回也恢复。
+        let originalAccount = account.account
+        defer {
+            isRunning = false
+            lastRunAt = Date()
+            if !originalAccount.isEmpty, account.account != originalAccount, account.hasAccount(originalAccount) {
+                account.activate(appleID: originalAccount)
+            }
+        }
 
+        // 只在开头查隧道：隧道未就绪不是应用本身的续签失败，不给记录打失败
+        // 标记，等隧道连上后下一轮自动补续。账号会话逐条在 renewRecord 内
+        // 按记录账号检查，当前账号会话失效不再拖死整批（0.2.4 审计修复）。
         do {
-            try await ensureTransportReady()
+            try await ensureTunnelReady()
         } catch {
-            // 隧道未就绪不是应用本身的续签失败：不给记录打失败标记，等隧道连上后下一轮自动补续。
-            if let installError = error as? InstallError, case .loopbackNotConnected = installError {
-                AppLog.warn("renewal", "外部隧道未就绪，本轮续签跳过（\(due.count) 个到期）")
-                progress = Progress(recordID: nil, appName: "", phase: .failed(error.localizedDescription), detail: error.localizedDescription)
-                return
-            }
-            for record in due {
-                store.update(id: record.id) {
-                    $0.lastRenewalError = error.localizedDescription
-                    $0.lastRenewalAttemptAt = Date()
-                }
-                store.appendEvent(appName: record.name, message: "续签跳过：\(error.localizedDescription)", success: false)
-            }
+            AppLog.warn("renewal", "外部隧道未就绪，本轮续签跳过（\(due.count) 个到期）")
             progress = Progress(recordID: nil, appName: "", phase: .failed(error.localizedDescription), detail: error.localizedDescription)
             return
         }
@@ -97,11 +108,22 @@ final class RenewalEngine {
         progress = Progress(recordID: nil, appName: "", phase: .finished, detail: "本轮续签完成")
     }
 
+    /// 蜂窝跳过事件去重：最近一条事件已是同文案且在 6 小时内则不再写。
+    nonisolated static func shouldAppendCellularSkipEvent(lastEvent: RenewalEvent?, now: Date) -> Bool {
+        guard let lastEvent, lastEvent.message == cellularSkipMessage else { return true }
+        return now.timeIntervalSince(lastEvent.date) >= 6 * 3600
+    }
+
+    /// 只查外部回环隧道是否可达（不含账号/配对检查）。
+    private func ensureTunnelReady() async throws {
+        await vpn.refresh()
+        guard vpn.status == .connected else { throw InstallError.loopbackNotConnected }
+    }
+
     /// 确保外部回环隧道可达、Apple ID 已登录、配对文件就绪。
     /// 隧道由 LocalDevVPN / StosVPN 提供，本 App 只探测，不代管开关。
     func ensureTransportReady(appleID: String = "") async throws {
-        await vpn.refresh()
-        guard vpn.status == .connected else { throw InstallError.loopbackNotConnected }
+        try await ensureTunnelReady()
 
         if !appleID.isEmpty {
             guard account.hasAccount(appleID) else {
@@ -191,7 +213,16 @@ final class RenewalEngine {
         progress = Progress(recordID: nil, appName: metadata.appName, phase: .preparing, detail: "检查签名环境")
         let effectiveAppleID = settings.appleID.isEmpty ? appleID : settings.appleID
         try await ensureTransportReady(appleID: effectiveAppleID)
-        let effectiveTeamID = settings.teamID.isEmpty ? teamID : settings.teamID
+        // 团队回退不能无条件用调用方传入的 teamID：项目固定账号 B、当前账号 A 时，
+        // teamID 参数是 A 的团队，串台会拿 A 的团队给 B 签名（0.2.4 审计修复）。
+        // 固定账号时改用 B 条目里存的团队，存的团队已失效再用 B 的当前选中团队；
+        // ensureTransportReady 已激活生效账号并 loadTeams，下面的入参都来自生效账号。
+        let effectiveTeamID = Self.resolveTeamID(settingsTeamID: settings.teamID,
+                                                 settingsAppleID: settings.appleID,
+                                                 callerTeamID: teamID,
+                                                 storedTeamID: account.accounts.first { $0.appleID == effectiveAppleID }?.teamID ?? "",
+                                                 loadedTeamIDs: account.teams.map(\.teamID),
+                                                 selectedTeamID: account.selectedTeam?.teamID ?? account.selectedTeamID)
         guard !effectiveTeamID.isEmpty else { throw AppleAuthError.protocolError("未选择开发团队") }
         let result = try await prepareSignedIPA(appleID: effectiveAppleID, teamID: effectiveTeamID, bundleID: metadata.bundleID, inputURL: modified.url, outputFileName: settings.outputFileName)
 
@@ -201,7 +232,9 @@ final class RenewalEngine {
         }
 
         // 同一 Bundle ID + Apple ID 重签时复用原记录（保留续签计数），避免重复记录占满列表。
-        let existing = store.records.first { $0.bundleID == metadata.bundleID && $0.appleID == appleID }
+        // 必须按生效账号匹配：项目固定账号 B、当前账号 A 时用参数 appleID（A）匹配
+        // 会找不到 B 的旧记录而重复建一条（0.2.4 审计修复 S5）。
+        let existing = Self.reusableRecord(in: store.records, bundleID: metadata.bundleID, appleID: effectiveAppleID)
         var record = SignedAppRecord(name: metadata.appName,
                                      bundleID: metadata.bundleID,
                                      version: metadata.version,
@@ -298,6 +331,30 @@ final class RenewalEngine {
             .filter { !$0.hasPrefix("-----") }
             .joined()
         return Data(base64Encoded: body, options: .ignoreUnknownCharacters)
+    }
+
+    /// 签名团队解析（纯逻辑，供单测）：项目固定了团队直接用；跟随当前账号时用
+    /// 调用方传入的当前团队；固定账号但未固定团队时用该账号条目里存的团队，
+    /// 存的团队不在已加载团队列表（已失效）时回退到该账号当前选中团队。
+    /// loadedTeamIDs 为空表示团队列表未加载成功，此时信任存的团队，
+    /// 后续 prepareSignedIPAOnce 的成员校验在列表为空时同样跳过。
+    nonisolated static func resolveTeamID(settingsTeamID: String,
+                                          settingsAppleID: String,
+                                          callerTeamID: String,
+                                          storedTeamID: String,
+                                          loadedTeamIDs: [String],
+                                          selectedTeamID: String) -> String {
+        if !settingsTeamID.isEmpty { return settingsTeamID }
+        if settingsAppleID.isEmpty { return callerTeamID }
+        if !storedTeamID.isEmpty, loadedTeamIDs.isEmpty || loadedTeamIDs.contains(storedTeamID) {
+            return storedTeamID
+        }
+        return selectedTeamID
+    }
+
+    /// 同一 Bundle ID + 生效账号已有记录时复用它（纯逻辑，供单测）。
+    nonisolated static func reusableRecord(in records: [SignedAppRecord], bundleID: String, appleID: String) -> SignedAppRecord? {
+        records.first { $0.bundleID == bundleID && $0.appleID == appleID }
     }
 
     /// App ID 选择：通配优先（覆盖所有 Bundle ID、零名额消耗），其次精确匹配本 App。
