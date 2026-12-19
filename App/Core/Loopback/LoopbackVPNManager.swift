@@ -32,7 +32,7 @@ final class LoopbackVPNManager {
         lastProbe = result
         lastProbeAt = Date()
         status = result.reachable ? .connected : .disconnected
-        lastError = result.reachable ? nil : "外部回环隧道未就绪：请先打开 LocalDevVPN（或 StosVPN）并连接，再回到回环签。"
+        lastError = result.reachable ? nil : "外部回环隧道未就绪：请先打开 LocalDevVPN（或 StosVPN）并连接，再回到环签。"
         probing = false
     }
 

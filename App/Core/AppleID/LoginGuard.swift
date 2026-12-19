@@ -79,6 +79,50 @@ struct LoginGuard: Codable, Equatable {
     }
 }
 
+/// 按账号隔离的熔断状态集合（纯逻辑，可单测）：每个 Apple ID 一份 LoginGuard，
+/// 账号 A 的失败暂停不连带账号 B。持久化由 AppleIDSession 负责（整体编码为一个字典）。
+struct LoginGuardStore: Codable, Equatable {
+    private(set) var byAccount: [String: LoginGuard] = [:]
+
+    func guardState(for appleID: String) -> LoginGuard {
+        byAccount[appleID] ?? LoginGuard()
+    }
+
+    func canAttempt(for appleID: String, manual: Bool, now: Date = Date()) -> Bool {
+        guardState(for: appleID).canAttempt(manual: manual, now: now)
+    }
+
+    func remainingPause(for appleID: String, now: Date = Date()) -> TimeInterval {
+        guardState(for: appleID).remainingPause(now: now)
+    }
+
+    mutating func recordSuccess(for appleID: String) {
+        var state = guardState(for: appleID)
+        state.recordSuccess()
+        byAccount[appleID] = state
+    }
+
+    mutating func recordFailure(for appleID: String, _ kind: AuthFailureKind, now: Date = Date()) {
+        var state = guardState(for: appleID)
+        state.recordFailure(kind, now: now)
+        byAccount[appleID] = state
+    }
+
+    mutating func pruneExpiredPause(for appleID: String, now: Date = Date()) {
+        guard byAccount[appleID] != nil else { return }
+        var state = guardState(for: appleID)
+        state.pruneExpiredPause(now: now)
+        byAccount[appleID] = state
+    }
+
+    /// 旧版全局熔断状态转入时使用：该账号已有记录则不覆盖（新存储优先）。
+    mutating func seed(_ state: LoginGuard, for appleID: String) {
+        if byAccount[appleID] == nil {
+            byAccount[appleID] = state
+        }
+    }
+}
+
 extension AuthFailureKind {
     var storageKey: String {
         switch self {

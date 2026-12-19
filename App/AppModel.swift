@@ -12,10 +12,10 @@ final class AppModel {
     let account: AppleIDSession
     let engine: RenewalEngine
     let scheduler: RenewalScheduler
-    let signViewModel: SignViewModel
+    let projectStore: ProjectStore
     let folderLibrary: FolderLibrary
 
-    /// 外部打开 IPA（文件 App「用回环签打开」）时请求切到签名页。
+    /// 外部打开 IPA（文件 App「用环签打开」）时请求切到项目页。
     var requestedTab: RootView.Tab?
 
     init() {
@@ -34,12 +34,20 @@ final class AppModel {
         self.account = account
         self.engine = engine
         self.scheduler = scheduler
-        self.signViewModel = SignViewModel()
+        self.projectStore = ProjectStore()
         self.folderLibrary = FolderLibrary()
+
+        projectStore.appStore = store
+        projectStore.migrateLegacyImports(store: store)
+        // 图标补提取要逐个解析 IPA，放首帧后异步跑，不阻塞启动（0.2.4 审计修复）
+        Task { [weak self] in await self?.projectStore.backfillMissingIcons() }
+        engine.projectSettingsProvider = { [weak self] path in
+            self?.projectStore.projects.first { $0.fileURL.path == path }?.signSettings
+        }
 
         scheduler.register()
         scheduler.scheduleNext()
-        AppLog.info("app", "回环签启动")
+        AppLog.info("app", "环签启动")
     }
 
     /// 首帧之后调用：探测外部隧道、加载团队列表。
@@ -62,10 +70,10 @@ final class AppModel {
         scheduler.scheduleNext()
     }
 
-    /// 处理「用回环签打开」的 IPA：导入并切到签名页。
+    /// 处理「用环签打开」的 IPA：导入为项目并切到项目页。
     func handleOpenURL(_ url: URL) {
         guard url.pathExtension.lowercased() == "ipa" else { return }
-        requestedTab = .sign
-        Task { await signViewModel.pickIPA(url: url) }
+        requestedTab = .projects
+        Task { await projectStore.importIPA(from: url, sourceKind: .openIn) }
     }
 }

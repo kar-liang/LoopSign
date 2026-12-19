@@ -20,24 +20,34 @@ struct SettingsView: View {
     @State private var pairingKeepAlive = PairingKeepAlive()
 
     var body: some View {
-        @Bindable var store = store
-
-        ScrollView {
-            VStack(spacing: LSTheme.stackSpacing) {
-                header
-                renewalSection(store: store)
-                anisetteSection(store: store)
-                backgroundSection
-                pairingSection
-                selfTestSection
-                logSection
-                aboutSection
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: LSTheme.stackSpacing) {
+                    header
+                    settingsRow(title: "账号与回环", subtitle: "Apple ID 登录、团队与外部隧道状态",
+                                systemImage: "person.crop.circle", tint: LSTheme.indigo) {
+                        accountPage
+                    }
+                    settingsRow(title: "续签", subtitle: "自动续签偏好、后台任务与 Anisette",
+                                systemImage: "arrow.triangle.2.circlepath", tint: LSTheme.teal) {
+                        renewalPage
+                    }
+                    settingsRow(title: "配对与自检", subtitle: "配对文件与安装链路自检",
+                                systemImage: "link", tint: LSTheme.mint) {
+                        pairingPage
+                    }
+                    settingsRow(title: "日志与关于", subtitle: "运行日志、版本与诊断信息",
+                                systemImage: "doc.text", tint: LSTheme.amber) {
+                        logPage
+                    }
+                }
+                .padding(.horizontal, LSTheme.pagePadding)
+                .padding(.top, 8)
+                .padding(.bottom, 120)
             }
-            .padding(.horizontal, LSTheme.pagePadding)
-            .padding(.top, 8)
-            .padding(.bottom, 120)
+            .scrollIndicators(.hidden)
+            .toolbar(.hidden, for: .navigationBar)
         }
-        .scrollIndicators(.hidden)
         .onChange(of: scenePhase) { _, phase in
             if isRunningSelfTest { AppLog.info("install", "配对期间 scenePhase：\(phase)") }
         }
@@ -48,12 +58,89 @@ struct SettingsView: View {
         }
     }
 
+    private func settingsRow<Destination: View>(title: String, subtitle: String,
+                                                systemImage: String, tint: Color,
+                                                @ViewBuilder destination: @escaping () -> Destination) -> some View {
+        NavigationLink {
+            destination()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: systemImage)
+                    .font(.headline)
+                    .foregroundStyle(tint)
+                    .frame(width: 36, height: 36)
+                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(Color.primary)
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(Color.lsSecondaryText)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.lsSecondaryText)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .glassCard(cornerRadius: LSTheme.cornerM)
+    }
+
+    private func subpage<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            VStack(spacing: LSTheme.stackSpacing) {
+                content()
+            }
+            .padding(.horizontal, LSTheme.pagePadding)
+            .padding(.top, 8)
+            .padding(.bottom, 120)
+        }
+        .scrollIndicators(.hidden)
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var accountPage: some View {
+        subpage(title: "账号与回环") {
+            AccountSection()
+            LoopbackSection()
+        }
+    }
+
+    private var renewalPage: some View {
+        @Bindable var store = store
+        return subpage(title: "续签") {
+            renewalSection(store: store)
+            backgroundSection
+            anisetteSection(store: store)
+        }
+    }
+
+    private var pairingPage: some View {
+        subpage(title: "配对与自检") {
+            pairingSection
+            selfTestSection
+        }
+    }
+
+    private var logPage: some View {
+        subpage(title: "日志与关于") {
+            logSection
+            aboutSection
+        }
+    }
+
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("设置")
                     .font(.system(size: 32, weight: .bold, design: .rounded))
-                Text("续签策略 · 后台任务 · 配对文件")
+                Text("账号 · 回环 · 续签 · 配对")
                     .font(.subheadline)
                     .foregroundStyle(Color.lsSecondaryText)
             }
@@ -76,9 +163,62 @@ struct SettingsView: View {
             settingToggle(title: "允许蜂窝网络续签",
                           subtitle: "关闭后仅在 Wi-Fi 下执行后台续签",
                           isOn: Binding(get: { store.settings.allowCellularRenewal }, set: { store.settings.allowCellularRenewal = $0 }))
+            Divider().opacity(0.4)
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("待续签记录").font(.caption).foregroundStyle(Color.lsSecondaryText)
+                    Text("\(store.dueRecords.count) 个")
+                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("上次检查").font(.caption).foregroundStyle(Color.lsSecondaryText)
+                    Text(model.engine.lastRunAt.map { SignedAppsView.timeText($0) } ?? "尚未运行")
+                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                }
+            }
+            if let progress = model.engine.progress {
+                HStack(spacing: 10) {
+                    Image(systemName: progressIcon(progress.phase))
+                        .foregroundStyle(progressTint(progress.phase))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(progress.appName.isEmpty ? "续签引擎" : progress.appName)
+                            .font(.footnote.weight(.semibold))
+                        Text(progress.detail)
+                            .font(.caption2)
+                            .foregroundStyle(Color.lsSecondaryText)
+                    }
+                    Spacer()
+                }
+                .padding(10)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            GlassProminentButton(title: "立即检查并续签", systemImage: "arrow.triangle.2.circlepath", tint: LSTheme.indigo, isLoading: model.engine.isRunning) {
+                Task {
+                    await model.engine.runIfNeeded(force: true)
+                    model.scheduler.scheduleNext()
+                }
+            }
         }
         .padding(LSTheme.cardPadding)
         .glassCard(cornerRadius: LSTheme.cornerL)
+    }
+
+    private func progressIcon(_ phase: RenewalEngine.Phase) -> String {
+        switch phase {
+        case .idle: return "pause.circle"
+        case .preparing, .refreshingProfile, .signing, .installing: return "arrow.triangle.2.circlepath"
+        case .finished: return "checkmark.circle.fill"
+        case .failed: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    private func progressTint(_ phase: RenewalEngine.Phase) -> Color {
+        switch phase {
+        case .finished: return LSTheme.mint
+        case .failed: return LSTheme.rose
+        default: return LSTheme.teal
+        }
     }
 
     private func settingToggle(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
@@ -410,7 +550,7 @@ struct SettingsView: View {
             infoRow("App Group", LoopbackConstants.appGroupID)
             infoRow("外部隧道", vpn.status == .connected ? "就绪" : "未就绪（LocalDevVPN / StosVPN）")
 
-            Text("提示：回环签不内置 VPN。续签与安装前请先连接 LocalDevVPN（或 StosVPN），回环签会通过 10.7.0.1 访问设备服务；隧道未开时只发提醒，不会标记续签失败。")
+            Text("提示：环签不内置 VPN。续签与安装前请先连接 LocalDevVPN（或 StosVPN），环签会通过 10.7.0.1 访问设备服务；隧道未开时只发提醒，不会标记续签失败。")
                 .font(.caption2)
                 .foregroundStyle(Color.lsSecondaryText)
                 .fixedSize(horizontal: false, vertical: true)

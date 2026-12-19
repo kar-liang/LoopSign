@@ -126,7 +126,7 @@ struct GlassPill: View {
             if let systemImage {
                 Image(systemName: systemImage).font(.caption.weight(.semibold))
             }
-            Text(text).font(.caption.weight(.semibold))
+            Text(text).font(.caption.weight(.semibold)).lineLimit(1).fixedSize(horizontal: true, vertical: false)
         }
         .foregroundStyle(tint)
         .padding(.horizontal, 10)
