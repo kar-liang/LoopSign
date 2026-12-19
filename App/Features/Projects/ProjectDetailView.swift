@@ -27,6 +27,32 @@ struct ProjectDetailView: View {
         account.isAuthenticated && vpn.status == .connected && pairing.hasPairing && !engine.isRunning
     }
 
+    /// 项目固定的团队是否已失效：固定了团队、团队列表已加载、且不在列表中。
+    /// 项目同时固定了其他账号时，当前账号的团队列表查不到该团队属正常，
+    /// 不算失效（签名时按固定账号的团队校验）。
+    private var fixedTeamIsStale: Bool {
+        guard !settings.teamID.isEmpty, !account.teams.isEmpty else { return false }
+        guard settings.appleID.isEmpty || settings.appleID == account.account else { return false }
+        return !account.teams.contains { $0.teamID == settings.teamID }
+    }
+
+    /// 就绪卡「开发团队」行显示项目实际生效团队：固定了团队就显示它并标注，
+    /// 否则显示当前账号的选中团队（0.2.4 审计修复：此前只显示当前团队，
+    /// 固定团队失效时界面看不出问题出在哪）。
+    private var effectiveTeamDisplay: (value: String, ok: Bool) {
+        if settings.teamID.isEmpty {
+            return (account.selectedTeam.map { "\($0.name)（\($0.teamID)）" } ?? "未选择",
+                    account.selectedTeam != nil)
+        }
+        if let team = account.teams.first(where: { $0.teamID == settings.teamID }) {
+            return ("\(team.name)（\(team.teamID)）· 固定", true)
+        }
+        if !settings.appleID.isEmpty, settings.appleID != account.account {
+            return ("\(settings.teamID) · 固定（随账号 \(settings.appleID)）", true)
+        }
+        return ("\(settings.teamID) · 固定（不在可用团队中）", false)
+    }
+
     private var readinessHint: String {
         if !account.isAuthenticated { return "请先在「设置」登录 Apple ID。" }
         if vpn.status != .connected { return "请先连接 LocalDevVPN（或 StosVPN），再到「设置」检测隧道。" }
@@ -137,7 +163,7 @@ struct ProjectDetailView: View {
 
     private var signSettingsCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            GlassSectionHeader(title: "签名设置", subtitle: "留空用原包值；改动在签名时生效，续签沿用同一套")
+            GlassSectionHeader(title: "签名设置", subtitle: "留空用原包值；包改动续签时生效，改账号或团队在下次从项目页签名时生效，自动续签沿用上次签名时的账号与团队")
 
             settingsField(title: "自定义 Bundle ID",
                           placeholder: project.bundleID,
@@ -183,7 +209,9 @@ struct ProjectDetailView: View {
                     }
                 }
             }
-            if account.teams.count > 1 {
+            // 单团队也要显示：旧 teamID 失效（团队被移除/换账号）时，用户需要
+            // 能把固定团队改回「跟随当前团队」，否则签名永远卡在团队校验上。
+            if !account.teams.isEmpty {
                 Picker("开发团队", selection: $settings.teamID) {
                     Text("跟随当前团队").tag("")
                     ForEach(account.teams, id: \.teamID) { team in
@@ -191,6 +219,12 @@ struct ProjectDetailView: View {
                     }
                 }
                 .pickerStyle(.menu)
+                if fixedTeamIsStale {
+                    Text("当前固定的团队（\(settings.teamID)）不在可用团队中，请改回「跟随当前团队」或重新选择。")
+                        .font(.caption2)
+                        .foregroundStyle(LSTheme.rose)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if project.pluginCount > 0 || project.hasWatchApp {
                 HStack(alignment: .top, spacing: 8) {
@@ -245,8 +279,8 @@ struct ProjectDetailView: View {
                          value: account.isAuthenticated ? account.account : "未登录",
                          ok: account.isAuthenticated)
             readinessRow(title: "开发团队",
-                         value: account.selectedTeam.map { "\($0.name)（\($0.teamID)）" } ?? "未选择",
-                         ok: account.selectedTeam != nil)
+                         value: effectiveTeamDisplay.value,
+                         ok: effectiveTeamDisplay.ok)
             readinessRow(title: "回环隧道",
                          value: vpn.status == .connected ? "已连接" : "未连接",
                          ok: vpn.status == .connected)
@@ -323,7 +357,20 @@ struct ProjectDetailView: View {
     // MARK: - Actions
 
     private func startSign(replaceDifferentTeam: Bool) async {
-        guard let teamID = account.selectedTeam?.teamID ?? (account.selectedTeamID.isEmpty ? nil : account.selectedTeamID) else {
+        // 团队守卫按生效账号判：项目固定了别的账号时，看该账号存的团队（引擎会再解析校验），
+        // 不因当前账号没选团队就拦在 UI 层。
+        let effectiveAppleID = settings.appleID.isEmpty ? account.account : settings.appleID
+        let currentTeamID = account.selectedTeam?.teamID ?? (account.selectedTeamID.isEmpty ? nil : account.selectedTeamID)
+        let effectiveTeamID: String?
+        if !settings.teamID.isEmpty {
+            effectiveTeamID = settings.teamID
+        } else if effectiveAppleID == account.account {
+            effectiveTeamID = currentTeamID
+        } else {
+            let stored = account.accounts.first(where: { $0.appleID == effectiveAppleID })?.teamID
+            effectiveTeamID = (stored?.isEmpty == false ? stored : nil) ?? currentTeamID
+        }
+        guard let teamID = effectiveTeamID else {
             resultSuccess = false
             resultMessage = "请先登录 Apple ID 并选择开发团队。"
             return

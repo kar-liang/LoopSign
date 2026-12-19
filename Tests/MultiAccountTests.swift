@@ -30,4 +30,26 @@ final class MultiAccountTests: XCTestCase {
         XCTAssertEqual(decoded.appleID, "")
         XCTAssertEqual(decoded.teamID, "")
     }
+
+    func testCanonicalAppleIDMatchesExistingCaseInsensitively() {
+        // 命中已有账号：沿用其原始写法，不新建重复条目
+        XCTAssertEqual(AppleIDSession.canonicalAppleID(input: "A@Example.COM", existing: ["a@example.com"]), "a@example.com")
+        XCTAssertEqual(AppleIDSession.canonicalAppleID(input: "  a@example.com  ", existing: ["A@Example.com"]), "A@Example.com")
+        // 未命中：trim 后小写作为新账号规范形
+        XCTAssertEqual(AppleIDSession.canonicalAppleID(input: " New@Example.com ", existing: ["a@example.com"]), "new@example.com")
+        XCTAssertEqual(AppleIDSession.canonicalAppleID(input: "new@example.com", existing: []), "new@example.com")
+    }
+
+    func testMigrationDecision() {
+        // 已迁移：永不重迁（删光账号后重启不会复活）
+        XCTAssertEqual(AppleIDSession.migrationDecision(migrated: true, legacyAccount: "a@example.com", accountsData: .absent), .none)
+        // 无旧数据：不迁移
+        XCTAssertEqual(AppleIDSession.migrationDecision(migrated: false, legacyAccount: "", accountsData: .absent), .none)
+        // 真正的旧版升级（新格式列表从未写过）：迁移
+        XCTAssertEqual(AppleIDSession.migrationDecision(migrated: false, legacyAccount: "a@example.com", accountsData: .absent), .migrate)
+        // 0.2.3 已迁移过（新格式列表存在，含删光账号的空数组）：只清旧键，不重迁
+        XCTAssertEqual(AppleIDSession.migrationDecision(migrated: false, legacyAccount: "a@example.com", accountsData: .decoded), .clearLegacyOnly)
+        // 新格式数据损坏：不拿旧 session 覆盖
+        XCTAssertEqual(AppleIDSession.migrationDecision(migrated: false, legacyAccount: "a@example.com", accountsData: .corrupt), .clearLegacyOnly)
+    }
 }

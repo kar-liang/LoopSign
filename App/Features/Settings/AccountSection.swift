@@ -47,8 +47,13 @@ struct AccountSection: View {
         .onAppear {
             if appleIDInput.isEmpty { appleIDInput = account.account }
         }
-        .onChange(of: account.isAuthenticated) { _, authenticated in
-            if authenticated { addingAccount = false }
+        .onChange(of: account.state) { _, newState in
+            // 登录成功（含添加第二账号、重新登录已有账号）后退出添加模式；
+            // 只看 isAuthenticated 时第二账号成功不会触发（本就为 true），界面会停在登录表单
+            if newState == .authenticated { addingAccount = false }
+        }
+        .onChange(of: account.accounts.count) { oldCount, newCount in
+            if newCount > oldCount { addingAccount = false }
         }
     }
 
@@ -103,7 +108,7 @@ struct AccountSection: View {
             }
             Button("取消", role: .cancel) { pendingRemove = nil }
         } message: {
-            Text("该账号的登录会话与已存密码会被清除；用它签的应用将无法自动续签，直到重新添加。")
+            Text("该账号的登录会话、已存密码与签名证书/私钥会被清除；用它签的应用将无法自动续签，直到重新添加并重新申请证书。")
         }
     }
 
@@ -212,6 +217,11 @@ struct AccountSection: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("双重认证")
                 .font(.subheadline.weight(.semibold))
+            if let pending = account.pendingAccount {
+                Text("正在为 \(pending) 验证")
+                    .font(.caption)
+                    .foregroundStyle(Color.lsSecondaryText)
+            }
             Text("选择验证方式并输入六位验证码。")
                 .font(.caption)
                 .foregroundStyle(Color.lsSecondaryText)

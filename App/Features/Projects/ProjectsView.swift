@@ -14,6 +14,7 @@ struct ProjectsView: View {
     @State private var renameText = ""
     @State private var selectionMode = false
     @State private var selectedIDs: Set<UUID> = []
+    @State private var showBatchDeleteConfirm = false
     @State private var reorderMode = false
 
     var body: some View {
@@ -76,6 +77,20 @@ struct ProjectsView: View {
                                     renameText: $renameText,
                                     pendingDelete: $pendingDelete,
                                     showClearAllConfirm: $showClearAllConfirm))
+            .confirmationDialog("删除选中的 \(selectedIDs.count) 个项目？",
+                                isPresented: $showBatchDeleteConfirm,
+                                titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    for project in projectStore.projects where selectedIDs.contains(project.id) {
+                        projectStore.delete(project)
+                    }
+                    selectedIDs.removeAll()
+                    selectionMode = false
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("选中项目的 IPA 文件会一并删除。已签名记录保留，续签将改用已签名包；重新导入同一 IPA 后续签会自动指回新文件。")
+            }
     }
 
     // MARK: - 顶栏菜单
@@ -131,12 +146,9 @@ struct ProjectsView: View {
     // MARK: - 选择/排序工具条
 
     private var selectionActionBar: some View {
+        // 批量删除不可撤销，先弹确认（0.2.4 审计修复：此前点按即删、无确认）
         Button(role: .destructive) {
-            for project in projectStore.projects where selectedIDs.contains(project.id) {
-                projectStore.delete(project)
-            }
-            selectedIDs.removeAll()
-            selectionMode = false
+            showBatchDeleteConfirm = true
         } label: {
             Label("删除 (\(selectedIDs.count))", systemImage: "trash")
                 .font(.headline)
@@ -320,6 +332,16 @@ struct ProjectsView: View {
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
+            if isError && !projectStore.isImporting {
+                Button {
+                    projectStore.clearLastError()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Color.lsSecondaryText)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭提示")
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -376,13 +398,13 @@ private struct ProjectDialogs: ViewModifier {
                 }
                 Button("取消", role: .cancel) { pendingDelete = nil }
             } message: {
-                Text("导入的 IPA 文件会一并删除；已签名记录不受影响。")
+                Text("导入的 IPA 文件会一并删除。已签名记录保留，续签将改用已签名包；重新导入同一 IPA 后续签会自动指回新文件。")
             }
             .confirmationDialog("清空所有项目？", isPresented: $showClearAllConfirm, titleVisibility: .visible) {
                 Button("清空", role: .destructive) { projectStore.deleteAll() }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("全部导入的 IPA 会被删除；已签名记录不受影响。")
+                Text("全部导入的 IPA 会被删除。已签名记录保留，续签将改用已签名包；重新导入同一 IPA 后续签会自动指回新文件。")
             }
     }
 }
