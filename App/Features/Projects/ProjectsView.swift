@@ -50,46 +50,13 @@ struct ProjectsView: View {
                 ToolbarItem(placement: .topBarLeading) { leadingMenu }
                 ToolbarItem(placement: .topBarTrailing) { importMenu }
             }
-            .alert("输入链接", isPresented: $showURLImport) {
-                TextField("https://…/app.ipa", text: $importURLText)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button("取消", role: .cancel) { importURLText = "" }
-                Button("导入") {
-                    let text = importURLText
-                    importURLText = ""
-                    Task { await projectStore.importFromURL(text) }
-                }
-            } message: {
-                Text("粘贴 IPA 直链，下载完成后自动加入项目。")
-            }
-            .alert("重命名", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-                TextField("项目名称", text: $renameText)
-                Button("取消", role: .cancel) { renaming = nil }
-                Button("保存") {
-                    if let renaming { projectStore.rename(id: renaming.id, title: renameText) }
-                    renaming = nil
-                }
-            } message: {
-                Text("只改项目列表里的显示名，不改 IPA 本身。")
-            }
-            .confirmationDialog("删除这个项目？",
-                                isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-                                titleVisibility: .visible) {
-                Button("删除", role: .destructive) {
-                    if let pendingDelete { projectStore.delete(pendingDelete) }
-                    pendingDelete = nil
-                }
-                Button("取消", role: .cancel) { pendingDelete = nil }
-            } message: {
-                Text("导入的 IPA 文件会一并删除；已签名记录不受影响。")
-            }
-            .confirmationDialog("清空所有项目？", isPresented: $showClearAllConfirm, titleVisibility: .visible) {
-                Button("清空", role: .destructive) { projectStore.deleteAll() }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("全部导入的 IPA 会被删除；已签名记录不受影响。")
-            }
+            .modifier(ProjectDialogs(projectStore: projectStore,
+                                    showURLImport: $showURLImport,
+                                    importURLText: $importURLText,
+                                    renaming: $renaming,
+                                    renameText: $renameText,
+                                    pendingDelete: $pendingDelete,
+                                    showClearAllConfirm: $showClearAllConfirm))
     }
 
     // MARK: - 顶栏菜单
@@ -344,5 +311,61 @@ struct ProjectsView: View {
 
     private func byteString(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
+
+/// 项目页的弹窗集合（独立修饰器，避免单表达式类型检查超时）。
+private struct ProjectDialogs: ViewModifier {
+    let projectStore: ProjectStore
+    @Binding var showURLImport: Bool
+    @Binding var importURLText: String
+    @Binding var renaming: ProjectRecord?
+    @Binding var renameText: String
+    @Binding var pendingDelete: ProjectRecord?
+    @Binding var showClearAllConfirm: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .alert("输入链接", isPresented: $showURLImport) {
+                TextField("https://…/app.ipa", text: $importURLText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("取消", role: .cancel) { importURLText = "" }
+                Button("导入") {
+                    let text = importURLText
+                    importURLText = ""
+                    Task { await projectStore.importFromURL(text) }
+                }
+            } message: {
+                Text("粘贴 IPA 直链，下载完成后自动加入项目。")
+            }
+            .alert("重命名", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("项目名称", text: $renameText)
+                Button("取消", role: .cancel) { renaming = nil }
+                Button("保存") {
+                    if let renaming { projectStore.rename(id: renaming.id, title: renameText) }
+                    renaming = nil
+                }
+            } message: {
+                Text("只改项目列表里的显示名，不改 IPA 本身。")
+            }
+            .confirmationDialog("删除这个项目？",
+                                isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+                                titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    if let pendingDelete { projectStore.delete(pendingDelete) }
+                    pendingDelete = nil
+                }
+                Button("取消", role: .cancel) { pendingDelete = nil }
+            } message: {
+                Text("导入的 IPA 文件会一并删除；已签名记录不受影响。")
+            }
+            .confirmationDialog("清空所有项目？", isPresented: $showClearAllConfirm, titleVisibility: .visible) {
+                Button("清空", role: .destructive) { projectStore.deleteAll() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("全部导入的 IPA 会被删除；已签名记录不受影响。")
+            }
     }
 }
