@@ -9,6 +9,7 @@ struct LoopSignApp: App {
             RootView()
                 .environment(model)
                 .environment(model.store)
+                .environment(model.projectStore)
                 .environment(model.vpn)
                 .environment(model.pairing)
                 .environment(model.account)

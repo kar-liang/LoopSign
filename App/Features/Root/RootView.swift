@@ -4,10 +4,10 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(LoopbackVPNManager.self) private var vpn
     @Environment(\.scenePhase) private var scenePhase
-    @State private var selection: Tab = .home
+    @State private var selection: Tab = .projects
 
     enum Tab: Hashable {
-        case home, loop, sign, settings
+        case projects, apps, settings
     }
 
     var body: some View {
@@ -15,17 +15,13 @@ struct RootView: View {
             AuroraBackground()
 
             TabView(selection: $selection) {
-                HomeView(selection: $selection)
-                    .tabItem { Label("首页", systemImage: "house.fill") }
-                    .tag(Tab.home)
+                ProjectsView()
+                    .tabItem { Label("项目", systemImage: "shippingbox.fill") }
+                    .tag(Tab.projects)
 
-                LoopView()
-                    .tabItem { Label("隧道", systemImage: "dot.radiowaves.left.and.right") }
-                    .tag(Tab.loop)
-
-                SignView()
-                    .tabItem { Label("签名", systemImage: "signature") }
-                    .tag(Tab.sign)
+                SignedAppsView()
+                    .tabItem { Label("应用", systemImage: "app.badge.checkmark") }
+                    .tag(Tab.apps)
 
                 SettingsView()
                     .tabItem { Label("设置", systemImage: "gearshape.fill") }

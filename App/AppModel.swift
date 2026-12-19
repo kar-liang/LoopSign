@@ -12,10 +12,10 @@ final class AppModel {
     let account: AppleIDSession
     let engine: RenewalEngine
     let scheduler: RenewalScheduler
-    let signViewModel: SignViewModel
+    let projectStore: ProjectStore
     let folderLibrary: FolderLibrary
 
-    /// 外部打开 IPA（文件 App「用回环签打开」）时请求切到签名页。
+    /// 外部打开 IPA（文件 App「用回环签打开」）时请求切到项目页。
     var requestedTab: RootView.Tab?
 
     init() {
@@ -34,8 +34,10 @@ final class AppModel {
         self.account = account
         self.engine = engine
         self.scheduler = scheduler
-        self.signViewModel = SignViewModel()
+        self.projectStore = ProjectStore()
         self.folderLibrary = FolderLibrary()
+
+        projectStore.migrateLegacyImports(store: store)
 
         scheduler.register()
         scheduler.scheduleNext()
@@ -62,10 +64,10 @@ final class AppModel {
         scheduler.scheduleNext()
     }
 
-    /// 处理「用回环签打开」的 IPA：导入并切到签名页。
+    /// 处理「用回环签打开」的 IPA：导入为项目并切到项目页。
     func handleOpenURL(_ url: URL) {
         guard url.pathExtension.lowercased() == "ipa" else { return }
-        requestedTab = .sign
-        Task { await signViewModel.pickIPA(url: url) }
+        requestedTab = .projects
+        Task { await projectStore.importIPA(from: url, sourceKind: .openIn) }
     }
 }
