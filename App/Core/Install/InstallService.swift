@@ -22,6 +22,14 @@ enum InstallError: LocalizedError {
 
 /// 安装通道抽象：后续可替换为 OTA / 其他传输，而续签引擎不关心具体实现。
 protocol InstallService {
-    /// 安装（或覆盖安装）已签名 IPA。
-    func install(ipaURL: URL, bundleID: String) async throws
+    /// 安装（或覆盖安装）已签名 IPA。progress 回报阶段文案（如「上传安装包 42%」），
+    /// 在主线程调用，续签引擎直接写进界面进度。
+    func install(ipaURL: URL, bundleID: String, progress: @escaping @MainActor (String) -> Void) async throws
+}
+
+extension InstallService {
+    /// 无进度需求时的便捷入口。
+    func install(ipaURL: URL, bundleID: String) async throws {
+        try await install(ipaURL: ipaURL, bundleID: bundleID) { _ in }
+    }
 }

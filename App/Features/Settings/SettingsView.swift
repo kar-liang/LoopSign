@@ -226,7 +226,7 @@ struct SettingsView: View {
 
     private var selfTestSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            GlassSectionHeader(title: "安装链路自检", subtitle: "本机配对 → 配对验证 → 建隧道监听（M2b）")
+            GlassSectionHeader(title: "安装链路自检", subtitle: "本机配对 → 配对验证 → 隧道 → RSD 服务发现（M2e）")
 
             Text(vpn.status == .connected
                  ? "外部隧道就绪。可以开始本机配对或配对验证。"
@@ -362,6 +362,7 @@ struct SettingsView: View {
                 let lookup = try await instProxy.lookup(bundleIds: ["com.loopsign.app"])
                 selfTestLines.append(lookup["com.loopsign.app"] != nil ? "安装代理查询成功：已找到 LoopSign 本体" : "安装代理查询完成：未找到 LoopSign 本体（不影响安装通道）")
                 selfTestLines.append("M2e 自检通过 ✅")
+                selfTestLines.append("真实安装走「签名」页：选 IPA 签名并安装（M2f）")
                 adapter.close()
             } catch {
                 selfTestLines.append("失败：\(error.localizedDescription)")

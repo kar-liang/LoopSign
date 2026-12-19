@@ -91,6 +91,34 @@ final class PairingStore {
         AppLog.info("install", "本机配对材料已保存：identifier=\(material.identifier)")
     }
 
+    /// UDID 形式校验：现代 UDID（8-16 十六进制）或旧式 40 位十六进制才算 UDID。
+    /// UUID 形式（8-4-4-4-12，如 RSD 握手 UUID）不是 UDID，拒绝记录：
+    /// 误记会让注册设备与描述文件对不上真机（2026-12-18 真机证伪 C-10）。
+    nonisolated static func isValidUDID(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count == 40, trimmed.allSatisfy({ $0.isHexDigit }) { return true }
+        let parts = trimmed.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].count == 8, parts[1].count == 16 else { return false }
+        return parts.allSatisfy { $0.allSatisfy { $0.isHexDigit } }
+    }
+
+    func recordDeviceUDID(_ udid: String) {
+        guard Self.isValidUDID(udid) else {
+            AppLog.warn("install", "拒绝记录非 UDID 形式的值：\(udid)")
+            return
+        }
+        guard info?.udid != udid,
+              let data = rawData(),
+              var plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            return
+        }
+        plist["udid"] = udid
+        guard let out = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) else { return }
+        try? out.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        load()
+        AppLog.info("install", "已记录设备 UDID：\(udid)")
+    }
+
     func remove() {
         try? FileManager.default.removeItem(at: fileURL)
         info = nil

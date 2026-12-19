@@ -67,7 +67,15 @@ enum RemoteXPC {
             return entries.first { $0.0 == key }?.1
         }
 
-        var asString: String? { if case .string(let s) = self { return s }; return nil }
+        var asString: String? {
+            switch self {
+            case .string(let s): return s
+            // 设备把 RSD 握手 UUID 以 XPC uuid 类型下发（idevice format.rs 同样
+            // 把 Uuid 转字符串），只认 .string 会读成空（2026-12-18 真机实测）。
+            case .uuid(let u): return u.uuidString
+            default: return nil
+            }
+        }
         var asBool: Bool? { if case .bool(let b) = self { return b }; return nil }
         var asInt: Int64? {
             switch self {
@@ -577,5 +585,44 @@ enum RSDServiceConnection {
         let obj = try PropertyListSerialization.propertyList(from: body, options: [], format: nil)
         guard let dict = obj as? [String: Any] else { throw RemoteXPC.XPCError.malformed("plist 不是字典") }
         return dict
+    }
+}
+
+
+/// lockdown 服务（RSD 隧道内 com.apple.mobile.lockdown.remote.trusted）：
+/// UDID 的权威来源是 lockdown 的 UniqueDeviceID（idevice lib.rs 同样如此），
+/// RSD 握手 UUID 只是隧道身份标识，不能直接当 UDID 注册设备。
+enum LockdownClient {
+    enum LockdownError: Error, LocalizedError {
+        case badResponse(String)
+        var errorDescription: String? {
+            switch self {
+            case .badResponse(let m): return "lockdown 响应异常：\(m)"
+            }
+        }
+    }
+
+    static func getValue(key: String, over stream: ByteStream) async throws -> Any? {
+        try await withStreamTimeout(30, stream: stream, label: "lockdown GetValue") {
+            try await RSDServiceConnection.sendPlist(["Request": "QueryType"], over: stream)
+            let queryType = try await RSDServiceConnection.readPlist(over: stream)
+            guard (queryType["Type"] as? String) == "com.apple.mobile.lockdown" else {
+                throw LockdownError.badResponse("QueryType 返回 \(queryType["Type"] as? String ?? "缺失")")
+            }
+            try await RSDServiceConnection.sendPlist(["Request": "GetValue", "Key": key], over: stream)
+            let response = try await RSDServiceConnection.readPlist(over: stream)
+            if let error = response["Error"] as? String {
+                throw LockdownError.badResponse("GetValue \(key) 被拒：\(error)")
+            }
+            return response["Value"]
+        }
+    }
+
+    static func deviceUDID(over stream: ByteStream) async throws -> String {
+        let value = try await getValue(key: "UniqueDeviceID", over: stream)
+        guard let udid = value as? String, !udid.isEmpty else {
+            throw LockdownError.badResponse("UniqueDeviceID 缺失或非字符串")
+        }
+        return udid
     }
 }

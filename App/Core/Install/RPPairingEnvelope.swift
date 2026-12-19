@@ -53,8 +53,15 @@ struct RPPairingEnvelope {
         return frame
     }
 
-    /// 从字节流读一帧并解析信封 JSON。
+    /// 从字节流读一帧并解析信封 JSON。整帧 30s 超时：设备静默时不无限挂起
+    /// （2026-12-18 真机前审计：这是安装路径上唯一的无界等待）。
     static func readEnvelope(from stream: ByteStream) async throws -> [String: Any] {
+        try await withStreamTimeout(30, stream: stream, label: "RPPairing 读帧") {
+            try await readEnvelopeUnbounded(from: stream)
+        }
+    }
+
+    private static func readEnvelopeUnbounded(from stream: ByteStream) async throws -> [String: Any] {
         let magic = try await stream.readExact(9)
         guard magic == Self.magic else {
             AppLog.error("install", "RPPairing 帧头异常：\(magic.map { String(format: "%02x", $0) }.joined())")

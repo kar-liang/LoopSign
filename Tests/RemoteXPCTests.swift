@@ -64,6 +64,39 @@ final class RemoteXPCTests: XCTestCase {
         serverTask.cancel()
     }
 
+    func testUUIDObjectAsString() {
+        let uuid = UUID(uuidString: "00008150-001E-2C3D-4E5F-6A7B8C9D0E1F")!
+        XCTAssertEqual(RemoteXPC.Object.uuid(uuid).asString, "00008150-001E-2C3D-4E5F-6A7B8C9D0E1F")
+    }
+
+    func testLockdownGetUDID() async throws {
+        let pair = FakeStreamPair()
+        let serverTask = Task {
+            let query = try await RSDServiceConnection.readPlist(over: pair.server)
+            XCTAssertEqual(query["Request"] as? String, "QueryType")
+            try await RSDServiceConnection.sendPlist(["Type": "com.apple.mobile.lockdown"], over: pair.server)
+            let get = try await RSDServiceConnection.readPlist(over: pair.server)
+            XCTAssertEqual(get["Request"] as? String, "GetValue")
+            XCTAssertEqual(get["Key"] as? String, "UniqueDeviceID")
+            try await RSDServiceConnection.sendPlist(["Value": "00008150-001E2C3D4E5F6A7B"], over: pair.server)
+        }
+        let udid = try await LockdownClient.deviceUDID(over: pair.client)
+        serverTask.cancel()
+        XCTAssertEqual(udid, "00008150-001E2C3D4E5F6A7B")
+    }
+
+    func testUDIDValidation() {
+        // 现代 UDID（8-16）与旧式 40 位十六进制有效。
+        XCTAssertTrue(PairingStore.isValidUDID("00008140-001C5CC23668801C"))
+        XCTAssertTrue(PairingStore.isValidUDID("00008150001E2C3D4E5F6A7B8C9D0E1F2A3B4C5D"))
+        // RSD 握手 UUID（8-4-4-4-12）不是 UDID：2026-12-18 真机证伪 C-10，
+        // 握手 UUID 9A259B67-… 与真 UDID 00008140-… 无关，误记会毒化注册设备。
+        XCTAssertFalse(PairingStore.isValidUDID("9A259B67-91D6-4BD2-B833-54299CF998CE"))
+        XCTAssertFalse(PairingStore.isValidUDID(""))
+        XCTAssertFalse(PairingStore.isValidUDID("00008140-001C5CC23668801"))
+        XCTAssertFalse(PairingStore.isValidUDID("ZZZZZZZZ-001C5CC23668801C"))
+    }
+
     // Fake RSD server: speaks HTTP/2 + XPC enough for the handshake.
     func testRSDHandshakeAgainstFakeServer() async throws {
         let pair = FakeStreamPair()
@@ -179,10 +212,17 @@ final class FakeEnd: ByteStream, @unchecked Sendable {
                 return out
             }
             lock.unlock()
+            // 查缓冲与登记等待者必须原子：deliver 若在两者之间到达，
+            // 等待者永远等不到唤醒（2026-12-18 CI 间歇 AFC 超时）。
             await withCheckedContinuation { cont in
                 lock.lock()
-                waiters.append(cont)
-                lock.unlock()
+                if buffer.isEmpty {
+                    waiters.append(cont)
+                    lock.unlock()
+                } else {
+                    lock.unlock()
+                    cont.resume()
+                }
             }
         }
     }

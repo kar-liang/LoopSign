@@ -2,7 +2,9 @@
 // 职责：把 C 接口的参数翻译成 zsign 的 C++ 对象调用。
 #include "ZSignGlue.h"
 
+#include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <dirent.h>
 #include <list>
@@ -109,10 +111,19 @@ extern "C" int LSZSignRun(const char *inputPath,
         std::string tempRoot;
 
         if (isIPA) {
-            char templatePath[] = "/tmp/loopsign_zsign_XXXXXX";
-            char *created = mkdtemp(templatePath);
+            // iOS 沙盒里 /tmp 不可写，必须用 TMPDIR（应用容器 tmp）。
+            std::string tmpBase = "/tmp";
+            if (const char *tmpdir = std::getenv("TMPDIR"); tmpdir != nullptr && *tmpdir != '\0') {
+                tmpBase = tmpdir;
+                while (tmpBase.size() > 1 && tmpBase.back() == '/') { tmpBase.pop_back(); }
+            }
+            std::string templateStr = tmpBase + "/loopsign_zsign_XXXXXX";
+            std::vector<char> templatePath(templateStr.begin(), templateStr.end());
+            templatePath.push_back('\0');
+            char *created = mkdtemp(templatePath.data());
             if (created == nullptr) {
-                LSSetError(errorBuffer, errorBufferLength, "无法创建临时解包目录");
+                LSSetError(errorBuffer, errorBufferLength,
+                           std::string("无法创建临时解包目录（") + std::strerror(errno) + "）");
                 return -2;
             }
             tempRoot = created;

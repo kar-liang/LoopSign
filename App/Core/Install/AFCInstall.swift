@@ -125,6 +125,39 @@ final class AFCClient: @unchecked Sendable {
         }
     }
 
+    /// Removes a path inside the AFC jail (staged IPA cleanup after install).
+    func remove(path: String) async throws {
+        _ = try await sendOp(.removePath, headerPayload: Data(path.utf8))
+    }
+
+    /// Streams a file to a path inside the AFC jail without loading it whole
+    /// into memory (signed IPAs can be hundreds of MB), reporting 0...1 progress.
+    func upload(fileURL: URL, to path: String, progress: @escaping @Sendable (Double) -> Void) async throws {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        var total: Int64 = 0
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+           let size = attrs[.size] as? NSNumber {
+            total = size.int64Value
+        }
+
+        var openPayload = Data()
+        openPayload.appendLE(UInt64(3)) // WrOnly: O_WRONLY|O_CREAT|O_TRUNC
+        openPayload.append(Data(path.utf8))
+        let res = try await sendOp(.fileOpen, headerPayload: openPayload)
+        guard res.headerPayload.count >= 8 else { throw AFC.AFCError.malformed("FileOpen 响应过短") }
+        let fd = (0..<8).reduce(UInt64(0)) { $0 | UInt64(res.headerPayload[res.headerPayload.startIndex + $1]) << (8 * $1) }
+        var fdPayload = Data(); fdPayload.appendLE(fd)
+        var sent: Int64 = 0
+        while let chunk = try handle.read(upToCount: AFC.maxTransfer), !chunk.isEmpty {
+            _ = try await sendOp(.write, headerPayload: fdPayload, payload: chunk)
+            sent += Int64(chunk.count)
+            progress(total > 0 ? Double(sent) / Double(total) : 1)
+        }
+        _ = try await sendOp(.fileClose, headerPayload: fdPayload)
+        progress(1)
+    }
+
     /// Uploads bytes to a path inside the AFC jail, reporting 0...1 progress.
     func upload(data: Data, to path: String, progress: @escaping @Sendable (Double) -> Void) async throws {
         var openPayload = Data()
@@ -150,6 +183,19 @@ final class InstallationProxyClient: @unchecked Sendable {
 
     init(stream: ByteStream) { self.stream = stream }
 
+    /// instproxy 拒绝报文可能只带 Error 不带 ErrorDescription（2026-12-18 审计）：
+    /// 两者任一存在即视为拒绝，文案拼齐原文，避免误报成进度超时。
+    static func installErrorText(_ res: [String: Any]) -> String? {
+        let code = res["Error"] as? String
+        let detail = res["ErrorDescription"] as? String
+        switch (code, detail) {
+        case let (code?, detail?): return "\(code)：\(detail)"
+        case let (code?, nil): return code
+        case let (nil, detail?): return detail
+        case (nil, nil): return nil
+        }
+    }
+
     func lookup(bundleIds: [String]) async throws -> [String: Any] {
         try await RSDServiceConnection.sendPlist([
             "Command": "Lookup",
@@ -158,16 +204,18 @@ final class InstallationProxyClient: @unchecked Sendable {
         let res = try await withStreamTimeout(30, stream: stream, label: "安装代理查询") {
             try await RSDServiceConnection.readPlist(over: self.stream)
         }
-        if let err = res["ErrorDescription"] as? String {
+        if let err = Self.installErrorText(res) {
             throw RemoteXPC.XPCError.installFailed(err)
         }
         return (res["LookupResult"] as? [String: Any]) ?? [:]
     }
 
     /// Installs the package at an AFC-jail path, reporting percent complete.
-    func install(packagePath: String, bundleId: String, progress: @escaping @Sendable (Int) -> Void) async throws {
+    /// `upgrade` sends the Upgrade command for an already-installed bundle ID
+    /// (renewal path); InstallFlow falls back to Install if Upgrade is rejected.
+    func install(packagePath: String, bundleId: String, upgrade: Bool = false, progress: @escaping @Sendable (Int) -> Void) async throws {
         try await RSDServiceConnection.sendPlist([
-            "Command": "Install",
+            "Command": upgrade ? "Upgrade" : "Install",
             "ClientOptions": ["CFBundleIdentifier": bundleId, "PackageType": "Developer"],
             "PackagePath": packagePath,
         ], over: stream)
@@ -176,7 +224,7 @@ final class InstallationProxyClient: @unchecked Sendable {
             let res = try await withStreamTimeout(120, stream: stream, label: "安装进度") {
                 try await RSDServiceConnection.readPlist(over: self.stream)
             }
-            if let err = res["ErrorDescription"] as? String {
+            if let err = Self.installErrorText(res) {
                 throw RemoteXPC.XPCError.installFailed(err)
             }
             if let percent = res["PercentComplete"] as? NSNumber {

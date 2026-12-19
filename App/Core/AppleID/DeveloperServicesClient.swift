@@ -115,40 +115,72 @@ actor DeveloperServicesClient {
     // MARK: Certificates
 
     func listCertificates(teamID: String) async throws -> [DeveloperCertificate] {
-        let data = try await sendServicesRequest(path: "certificates",
-                                                 parameters: ["filter[certificateType]": "IOS_DEVELOPMENT"],
-                                                 teamID: teamID,
-                                                 methodOverride: "GET")
+        // AltSign 的 services 请求格式：POST + X-HTTP-Method-Override: GET，
+        // body 是 JSON {"urlEncodedQueryParams": "teamId=…&filter[certificateType]=…"}。
+        // 之前 plist body 被 Apple 以 HTTP 400 拒绝（0.1.29 真机日志），
+        // 旧式 ios/listDevelopmentCertificates.action 不存在（HTTP 404，0.1.30 真机日志）。
+        var components = URLComponents()
+        components.queryItems = [
+            URLQueryItem(name: "teamId", value: teamID),
+            URLQueryItem(name: "filter[certificateType]", value: "IOS_DEVELOPMENT"),
+        ]
+        let query = components.query ?? ""
+        guard let url = URL(string: "\(ProtocolConstants.servicesBase)certificates") else {
+            throw AppleAuthError.network("无效地址 certificates")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["urlEncodedQueryParams": query])
+        request.setValue("application/vnd.api+json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Xcode", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/vnd.api+json", forHTTPHeaderField: "Accept")
+        request.setValue("GET", forHTTPHeaderField: "X-HTTP-Method-Override")
+        try await applyDeveloperHeaders(to: &request)
+
+        let (data, _) = try await send(request)
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let items = json["data"] as? [[String: Any]] else {
-            return []
+            throw AppleAuthError.protocolError("证书列表响应解析失败（\(data.count) 字节）")
         }
-        return items.compactMap { item in
+        let certificates = items.compactMap { item -> DeveloperCertificate? in
             let attributes = item["attributes"] as? [String: Any] ?? item
             let serial = (attributes["serialNumber"] as? String)
                 ?? (attributes["serialNum"] as? String)
                 ?? ""
-            let content = Self.certificateContent(from: attributes)
             return DeveloperCertificate(name: attributes["name"] as? String ?? "Certificate",
                                         serialNumber: serial,
                                         certificateID: (item["id"] as? String) ?? (attributes["certificateId"] as? String),
                                         machineName: attributes["machineName"] as? String,
                                         expirationDate: Self.parseDate(attributes["expirationDate"]),
-                                        certificateContent: content)
+                                        certificateContent: Self.certificateContent(from: attributes) ?? Self.certificateContent(from: item))
         }
+        AppLog.info("devservices", "证书列表：\(certificates.count) 张，其中 \(certificates.filter { $0.certificateContent != nil }.count) 张带内容")
+        return certificates
     }
 
     /// 提交 CSR，返回新生成的开发证书（含 DER 内容）。
-    func submitCSR(teamID: String, csrPEM: String, machineName: String) async throws -> DeveloperCertificate {
+    /// machineId 必须稳定（同一 ID+团队固定）：随机 machineId 会让每次提交都被
+    /// Apple 当作新机器，证书名额更快耗尽（2026-12-18 0.1.27 首装前审计）。
+    /// 响应缺证书内容时回退到证书列表按序列号/machineName 找回。
+    func submitCSR(teamID: String, csrPEM: String, machineId: String, machineName: String) async throws -> DeveloperCertificate {
         let response = try await post(action: "ios/submitDevelopmentCSR.action",
                                       parameters: ["csrContent": csrPEM,
-                                                   "machineId": UUID().uuidString,
+                                                   "machineId": machineId,
                                                    "machineName": machineName],
                                       teamID: teamID)
         let entry = (response["certRequest"] as? [String: Any]) ?? response
         let attributes = entry["attributes"] as? [String: Any] ?? entry
-        guard let content = Self.certificateContent(from: attributes) else {
-            throw AppleAuthError.protocolError("submitDevelopmentCSR 响应缺少证书内容")
+        guard let content = Self.certificateContent(from: attributes) ?? Self.certificateContent(from: entry) else {
+            let serial = (attributes["serialNumber"] as? String) ?? (attributes["serialNum"] as? String) ?? ""
+            AppLog.warn("devservices", "submitDevelopmentCSR 响应缺少证书内容，回退证书列表查找（serial \(serial)）")
+            let certificates = try await listCertificates(teamID: teamID)
+            let match = certificates.first { !serial.isEmpty && $0.serialNumber == serial }
+                ?? certificates.first { $0.machineName == machineName && $0.certificateContent != nil }
+            guard let match, match.certificateContent != nil else {
+                throw AppleAuthError.protocolError("submitDevelopmentCSR 响应缺少证书内容，证书列表中也未找到")
+            }
+            return match
         }
         let serial = (attributes["serialNumber"] as? String) ?? (attributes["serialNum"] as? String) ?? ""
         return DeveloperCertificate(name: attributes["name"] as? String ?? "LoopSign Certificate",
@@ -172,7 +204,26 @@ actor DeveloperServicesClient {
         }
     }
 
-    /// 免费账号没有创建 App ID 的权限，直接下载团队通配描述文件（覆盖所有 Bundle ID）。
+    /// 创建 App ID（免费个人团队可用，每周 10 个新名额；AltStore 同样走此接口）。
+    /// identifier 为完整 Bundle ID；name 仅保留字母数字与空格（Apple 对名称有字符限制）。
+    func createAppID(teamID: String, identifier: String, name: String) async throws -> AppIDRecord {
+        let sanitized = String(name.unicodeScalars.filter {
+            CharacterSet.alphanumerics.contains($0) || $0 == " "
+        }).trimmingCharacters(in: .whitespaces)
+        let response = try await post(action: "ios/addAppId.action",
+                                      parameters: ["identifier": identifier,
+                                                   "name": sanitized.isEmpty ? "LoopSign App" : sanitized],
+                                      teamID: teamID)
+        let entry = (response["appId"] as? [String: Any]) ?? response
+        guard let appIDID = Self.stringValue(entry["appIdId"]), !appIDID.isEmpty else {
+            throw AppleAuthError.protocolError("addAppId 响应缺少 appIdId（键：\(entry.keys.sorted().joined(separator: ","))）")
+        }
+        return AppIDRecord(appIDID: appIDID,
+                           identifier: entry["identifier"] as? String ?? identifier,
+                           name: entry["name"] as? String ?? sanitized)
+    }
+
+    /// 下载指定 App ID 的团队描述文件（通配 App ID 覆盖所有 Bundle ID）。
     func downloadProfile(teamID: String, appIDID: String) async throws -> ProvisioningProfile {
         let response = try await post(action: "ios/downloadTeamProvisioningProfile.action",
                                       parameters: ["appIdId": appIDID],
@@ -228,28 +279,6 @@ actor DeveloperServicesClient {
 
     // MARK: - v1 JSON:API 请求（证书列表）
 
-    private func sendServicesRequest(path: String,
-                                     parameters: [String: String],
-                                     teamID: String?,
-                                     methodOverride: String) async throws -> Data {
-        guard let url = URL(string: "\(ProtocolConstants.servicesBase)\(path)?clientId=\(ProtocolConstants.clientID)") else {
-            throw AppleAuthError.network("无效地址 \(path)")
-        }
-        let body = try await makeBody(parameters: parameters, teamID: teamID)
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 30
-        request.httpBody = try PropertyListSerialization.data(fromPropertyList: body, format: .xml, options: 0)
-        request.setValue("application/vnd.api+json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Xcode", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/vnd.api+json", forHTTPHeaderField: "Accept")
-        request.setValue(methodOverride, forHTTPHeaderField: "X-HTTP-Method-Override")
-        try await applyDeveloperHeaders(to: &request)
-
-        let (data, _) = try await send(request)
-        return data
-    }
 
     // MARK: - 公共构造
 
@@ -312,7 +341,8 @@ actor DeveloperServicesClient {
                 AppLog.warn("devservices", "HTTP \(http.statusCode)，登录态失效")
                 throw DeveloperServicesError.unauthorized
             }
-            AppLog.error("devservices", "HTTP \(http.statusCode)")
+            let bodyText = String(data: data, encoding: .utf8) ?? ""
+            AppLog.error("devservices", "HTTP \(http.statusCode)：\(String(bodyText.prefix(400)))")
             throw DeveloperServicesError.http(http.statusCode)
         }
         return (data, response)

@@ -65,6 +65,25 @@ final class FolderLibrary {
         lastError = nil
     }
 
+    /// 在文件夹安全作用域授权有效期内执行导入：条目 URL 来自扫描期，
+    /// 扫描结束后授权已释放，复制前必须重新打开授权并持有到复制完成。
+    func withFolderAccess(_ body: () async -> Void) async {
+        guard let bookmark = SharedContainer.defaults.data(forKey: bookmarkKey) else {
+            await body()
+            return
+        }
+        var stale = false
+        guard let folderURL = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale) else {
+            await body()
+            return
+        }
+        let scoped = folderURL.startAccessingSecurityScopedResource()
+        defer {
+            if scoped { folderURL.stopAccessingSecurityScopedResource() }
+        }
+        await body()
+    }
+
     /// 重新扫描已选文件夹里的 IPA。
     func refresh() async {
         guard let bookmark = SharedContainer.defaults.data(forKey: bookmarkKey) else { return }

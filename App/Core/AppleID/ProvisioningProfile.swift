@@ -13,9 +13,23 @@ struct ProvisioningProfile: Codable, Equatable {
     var provisionedDevices: [String]
     var getTaskAllow: Bool
     var entitlements: [String: String]
+    /// 描述文件内嵌的开发证书（DER）。签名证书不在其中时 installd 会以
+    /// 证书/描述文件不匹配拒绝安装（2026-12-18 0.1.27 首装前审计）。
+    var developerCertificates: [Data] = []
     var rawData: Data
 
     var isExpired: Bool { expirationDate <= Date() }
+
+    /// 描述文件是否包含指定证书（DER 逐字节比对）。
+    func containsCertificate(der: Data) -> Bool {
+        developerCertificates.contains(der)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name, uuid, teamIdentifier, teamName, appIDName, applicationIdentifier
+        case expirationDate, creationDate, provisionedDevices, getTaskAllow
+        case entitlements, developerCertificates, rawData
+    }
 
     var daysRemaining: Int {
         Int(expirationDate.timeIntervalSinceNow / 86400)
@@ -43,6 +57,26 @@ enum ProfileError: LocalizedError {
         switch self {
         case .malformed: return "描述文件格式异常：未找到内嵌的 plist。"
         }
+    }
+}
+
+extension ProvisioningProfile {
+    /// 旧存档没有 developerCertificates 键，解码时容错为 []。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decode(String.self, forKey: .name)
+        uuid = try container.decode(String.self, forKey: .uuid)
+        teamIdentifier = try container.decode(String.self, forKey: .teamIdentifier)
+        teamName = try container.decodeIfPresent(String.self, forKey: .teamName)
+        appIDName = try container.decodeIfPresent(String.self, forKey: .appIDName)
+        applicationIdentifier = try container.decodeIfPresent(String.self, forKey: .applicationIdentifier)
+        expirationDate = try container.decode(Date.self, forKey: .expirationDate)
+        creationDate = try container.decodeIfPresent(Date.self, forKey: .creationDate)
+        provisionedDevices = try container.decode([String].self, forKey: .provisionedDevices)
+        getTaskAllow = try container.decode(Bool.self, forKey: .getTaskAllow)
+        entitlements = try container.decode([String: String].self, forKey: .entitlements)
+        developerCertificates = try container.decodeIfPresent([Data].self, forKey: .developerCertificates) ?? []
+        rawData = try container.decode(Data.self, forKey: .rawData)
     }
 }
 
@@ -88,6 +122,7 @@ extension ProvisioningProfile {
             provisionedDevices: plist["ProvisionedDevices"] as? [String] ?? [],
             getTaskAllow: (rawEntitlements["get-task-allow"] as? Bool) ?? false,
             entitlements: flattened,
+            developerCertificates: plist["DeveloperCertificates"] as? [Data] ?? [],
             rawData: data
         )
     }

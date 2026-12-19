@@ -217,8 +217,12 @@ final class TunnelTCPAdapter: @unchecked Sendable {
 
     func connect(port: UInt16) async throws -> TunnelTCPConnection {
         start()
-        let conn = TunnelTCPConnection(adapter: self, remotePort: port, mss: mss)
+        // 本地端口必须唯一：撞号会让注册表里先建的连接被覆盖、收不到包。
         lock.lock()
+        var conn = TunnelTCPConnection(adapter: self, remotePort: port, mss: mss)
+        while connections[conn.localPort] != nil {
+            conn = TunnelTCPConnection(adapter: self, remotePort: port, mss: mss)
+        }
         connections[conn.localPort] = conn
         lock.unlock()
         try await conn.open()

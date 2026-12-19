@@ -451,7 +451,21 @@ final class TLSPSKStream: ByteStream, @unchecked Sendable {
         return try await readSome(max: max)
     }
 
+    private var fillChain: Task<Void, Error>?
+
     private func fillBuffer() async throws {
+        lock.lock()
+        let previous = fillChain
+        let task = Task { [self] in
+            _ = try? await previous?.value
+            try await fillBufferSerialized()
+        }
+        fillChain = task
+        lock.unlock()
+        try await task.value
+    }
+
+    private func fillBufferSerialized() async throws {
         let (ct, payload) = try await Self.readRecord(inner)
         guard ct == 0x17 || ct == 21 else { throw TLSPSK.TLSError.unexpectedContentType(ct) }
         lock.lock()
@@ -466,7 +480,24 @@ final class TLSPSKStream: ByteStream, @unchecked Sendable {
         lock.unlock()
     }
 
+    // 写链：多条用户态 TCP 连接并发写同一 TLS 流时，seq 分配、加密、底层写
+    // 必须按序串行，否则记录乱序到达设备 → bad_record_mac / 连接重置
+    //（0.1.33 真机：RSD 发现后隧道被重置，偶发 TLS Alert bad_record_mac）。
+    private var writeChain: Task<Void, Error>?
+
     func write(_ data: Data) async throws {
+        lock.lock()
+        let previous = writeChain
+        let task = Task { [self] in
+            _ = try? await previous?.value
+            try await writeSerialized(data)
+        }
+        writeChain = task
+        lock.unlock()
+        try await task.value
+    }
+
+    private func writeSerialized(_ data: Data) async throws {
         var offset = 0
         while offset < data.count {
             let chunk = data.subdata(in: offset..<min(offset + 16384, data.count))
