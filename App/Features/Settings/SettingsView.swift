@@ -25,6 +25,8 @@ struct SettingsView: View {
         ScrollView {
             VStack(spacing: LSTheme.stackSpacing) {
                 header
+                AccountSection()
+                LoopbackSection()
                 renewalSection(store: store)
                 anisetteSection(store: store)
                 backgroundSection
@@ -53,7 +55,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("设置")
                     .font(.system(size: 32, weight: .bold, design: .rounded))
-                Text("续签策略 · 后台任务 · 配对文件")
+                Text("账号 · 回环 · 续签 · 配对")
                     .font(.subheadline)
                     .foregroundStyle(Color.lsSecondaryText)
             }
@@ -76,9 +78,62 @@ struct SettingsView: View {
             settingToggle(title: "允许蜂窝网络续签",
                           subtitle: "关闭后仅在 Wi-Fi 下执行后台续签",
                           isOn: Binding(get: { store.settings.allowCellularRenewal }, set: { store.settings.allowCellularRenewal = $0 }))
+            Divider().opacity(0.4)
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("待续签记录").font(.caption).foregroundStyle(Color.lsSecondaryText)
+                    Text("\(store.dueRecords.count) 个")
+                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("上次检查").font(.caption).foregroundStyle(Color.lsSecondaryText)
+                    Text(model.engine.lastRunAt.map { SignedAppsView.timeText($0) } ?? "尚未运行")
+                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                }
+            }
+            if let progress = model.engine.progress {
+                HStack(spacing: 10) {
+                    Image(systemName: progressIcon(progress.phase))
+                        .foregroundStyle(progressTint(progress.phase))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(progress.appName.isEmpty ? "续签引擎" : progress.appName)
+                            .font(.footnote.weight(.semibold))
+                        Text(progress.detail)
+                            .font(.caption2)
+                            .foregroundStyle(Color.lsSecondaryText)
+                    }
+                    Spacer()
+                }
+                .padding(10)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            GlassProminentButton(title: "立即检查并续签", systemImage: "arrow.triangle.2.circlepath", tint: LSTheme.indigo, isLoading: model.engine.isRunning) {
+                Task {
+                    await model.engine.runIfNeeded(force: true)
+                    model.scheduler.scheduleNext()
+                }
+            }
         }
         .padding(LSTheme.cardPadding)
         .glassCard(cornerRadius: LSTheme.cornerL)
+    }
+
+    private func progressIcon(_ phase: RenewalEngine.Phase) -> String {
+        switch phase {
+        case .idle: return "pause.circle"
+        case .preparing, .refreshingProfile, .signing, .installing: return "arrow.triangle.2.circlepath"
+        case .finished: return "checkmark.circle.fill"
+        case .failed: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    private func progressTint(_ phase: RenewalEngine.Phase) -> Color {
+        switch phase {
+        case .finished: return LSTheme.mint
+        case .failed: return LSTheme.rose
+        default: return LSTheme.teal
+        }
     }
 
     private func settingToggle(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {

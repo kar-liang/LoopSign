@@ -26,11 +26,11 @@ final class InstallFlowTests: XCTestCase {
         let progress = ProgressBox()
     }
 
-    private func makeRig(installed: Bool, failFirstInstallMissingPath: Bool = false, installError: String? = nil) -> Rig {
+    private func makeRig(installed: Bool, failFirstInstallMissingPath: Bool = false, installError: String? = nil, teamMismatchUntilUninstall: Bool = false) -> Rig {
         let afcPair = FakeStreamPair()
         let instPair = FakeStreamPair()
         let afc = FakeAFCServer(stream: afcPair.server)
-        let inst = FakeInstProxyServer(stream: instPair.server, installed: installed, failFirstInstallMissingPath: failFirstInstallMissingPath, installError: installError)
+        let inst = FakeInstProxyServer(stream: instPair.server, installed: installed, failFirstInstallMissingPath: failFirstInstallMissingPath, installError: installError, teamMismatchUntilUninstall: teamMismatchUntilUninstall)
         Task { await afc.run() }
         Task { await inst.run() }
         return Rig(flow: InstallFlow(afcStream: afcPair.client, installationProxyStream: instPair.client), afc: afc, inst: inst)
@@ -87,6 +87,34 @@ final class InstallFlowTests: XCTestCase {
             }
         }
         XCTAssertEqual(rig.afc.removedPaths.count, 1, "安装失败也应清理暂存文件")
+    }
+
+    func testTeamMismatchWithoutReplaceThrowsAndDoesNotUninstall() async throws {
+        let (url, _) = try makeIPAFile(bytes: 4096)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let rig = makeRig(installed: true, teamMismatchUntilUninstall: true)
+        let progress = rig.progress
+        do {
+            try await rig.flow.run(ipaURL: url, bundleID: "com.example.app") { progress.append($0) }
+            XCTFail("异签名旧包未确认替换时应抛错")
+        } catch let flowError as InstallFlow.FlowError {
+            guard case RemoteXPC.XPCError.installFailed(let detail) = flowError.underlying else {
+                return XCTFail("应透传 installFailed，实际 \(flowError.underlying)")
+            }
+            XCTAssertTrue(InstallationProxyClient.isTeamMismatch(detail), "错误应带异签名标记供界面弹确认")
+        }
+        XCTAssertEqual(rig.inst.commands, ["Install"], "未确认替换时不得卸载旧包")
+    }
+
+    func testTeamMismatchWithReplaceUninstallsAndReinstalls() async throws {
+        let (url, data) = try makeIPAFile(bytes: 4096)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let rig = makeRig(installed: true, teamMismatchUntilUninstall: true)
+        let progress = rig.progress
+        try await rig.flow.run(ipaURL: url, bundleID: "com.example.app", replaceDifferentTeam: true) { progress.append($0) }
+        XCTAssertEqual(rig.inst.commands, ["Install", "Uninstall", "Install"], "确认替换后应卸载旧包、重传再装")
+        XCTAssertEqual(rig.afc.uploadCount, 2, "卸载后应重新上传暂存包")
+        XCTAssertEqual(rig.afc.receivedData, data)
     }
 
     func testErrorClassification() {
@@ -185,16 +213,18 @@ final class FakeInstProxyServer: @unchecked Sendable {
     private var installed: Bool
     private let failFirstInstallMissingPath: Bool
     private let installError: String?
+    private let teamMismatchUntilUninstall: Bool
     private var installAttempts = 0
     private var _commands: [String] = []
 
     var commands: [String] { lock.lock(); defer { lock.unlock() }; return _commands }
 
-    init(stream: ByteStream, installed: Bool, failFirstInstallMissingPath: Bool, installError: String?) {
+    init(stream: ByteStream, installed: Bool, failFirstInstallMissingPath: Bool, installError: String?, teamMismatchUntilUninstall: Bool = false) {
         self.stream = stream
         self.installed = installed
         self.failFirstInstallMissingPath = failFirstInstallMissingPath
         self.installError = installError
+        self.teamMismatchUntilUninstall = teamMismatchUntilUninstall
     }
 
     func run() async {
@@ -217,10 +247,17 @@ final class FakeInstProxyServer: @unchecked Sendable {
             lock.lock(); let isInstalled = installed; lock.unlock()
             let result: [String: Any] = isInstalled ? ["com.example.app": ["CFBundleIdentifier": "com.example.app"]] : [:]
             try await RSDServiceConnection.sendPlist(["LookupResult": result], over: stream)
+        case "Uninstall":
+            lock.lock(); _commands.append("Uninstall"); installed = false; lock.unlock()
+            try await RSDServiceConnection.sendPlist(["PercentComplete": 100, "Status": "Complete"], over: stream)
         case "Install", "Upgrade":
             let command = request["Command"] as? String ?? ""
             lock.lock(); _commands.append(command); lock.unlock()
-            lock.lock(); installAttempts += 1; let attempt = installAttempts; lock.unlock()
+            lock.lock(); installAttempts += 1; let attempt = installAttempts; let isInstalled = installed; lock.unlock()
+            if teamMismatchUntilUninstall, isInstalled {
+                try await RSDServiceConnection.sendPlist(["Error": "MismatchedApplicationIdentifierEntitlement", "ErrorDescription": "Upgrade's application-identifier entitlement string (AAAAA11111.com.example.app) does not match installed application's application-identifier string (BBBBB22222.com.example.app); rejecting upgrade."], over: stream)
+                return
+            }
             if failFirstInstallMissingPath, attempt == 1 {
                 try await RSDServiceConnection.sendPlist(["Error": "MissingPackagePath"], over: stream)
                 return
