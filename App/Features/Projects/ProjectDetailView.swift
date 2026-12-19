@@ -94,7 +94,7 @@ struct ProjectDetailView: View {
         HStack(spacing: 14) {
             ProjectIconView(iconURL: project.iconURL, appName: project.appName, size: 72)
             VStack(alignment: .leading, spacing: 4) {
-                Text(project.appName)
+                Text(project.title)
                     .font(.title3.weight(.bold))
                     .lineLimit(1)
                 Text(project.bundleID)

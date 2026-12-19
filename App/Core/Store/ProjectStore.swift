@@ -29,6 +29,10 @@ struct ProjectRecord: Codable, Identifiable, Hashable {
     var iconRelativePath: String?
     /// 详情页的签名设置（Bundle ID、应用名等），续签复用。
     var signSettings: ProjectSignSettings?
+    /// 用户重命名的项目标题；nil 用 IPA 内的应用名。
+    var renamedTitle: String?
+
+    var title: String { renamedTitle ?? appName }
 
     var fileURL: URL { SharedContainer.rootURL.appendingPathComponent(relativePath) }
     var iconURL: URL? { iconRelativePath.map { SharedContainer.rootURL.appendingPathComponent($0) } }
@@ -140,6 +144,31 @@ final class ProjectStore {
         persist()
     }
 
+    func rename(id: UUID, title: String) {
+        guard let index = projects.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespaces)
+        projects[index].renamedTitle = trimmed.isEmpty ? nil : trimmed
+        persist()
+    }
+
+    func move(id: UUID, offset: Int) {
+        guard let index = projects.firstIndex(where: { $0.id == id }) else { return }
+        let target = index + offset
+        guard projects.indices.contains(target) else { return }
+        projects.swapAt(index, target)
+        persist()
+    }
+
+    func deleteAll() {
+        for project in projects {
+            try? FileManager.default.removeItem(at: project.fileURL)
+            if let icon = project.iconURL { try? FileManager.default.removeItem(at: icon) }
+        }
+        projects.removeAll()
+        persist()
+        AppLog.info("project", "已清空全部项目")
+    }
+
     func delete(_ project: ProjectRecord) {
         try? FileManager.default.removeItem(at: project.fileURL)
         if let iconURL = project.iconURL { try? FileManager.default.removeItem(at: iconURL) }
@@ -231,6 +260,10 @@ final class ProjectStore {
             var iconRelativePath: String?
     /// 详情页的签名设置（Bundle ID、应用名等），续签复用。
     var signSettings: ProjectSignSettings?
+    /// 用户重命名的项目标题；nil 用 IPA 内的应用名。
+    var renamedTitle: String?
+
+    var title: String { renamedTitle ?? appName }
             if let iconData = extracted.iconData {
                 let iconURL = iconsDirectory.appendingPathComponent("\(id.uuidString).png")
                 try iconData.write(to: iconURL, options: [.atomic])

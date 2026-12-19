@@ -1,40 +1,36 @@
 import SwiftUI
 
-/// 「项目」页：导入过的 IPA 列表。右上角「+」展开导入方式，
-/// 点卡片进详情签名安装，左滑删除。
+/// 项目 Tab：导入的 IPA 库。右上角 + 展开导入方式，左上角菜单做选择/排序/清空；
+/// 长按卡片可分享、重命名、删除；点卡片进签名详情。
 struct ProjectsView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(ProjectStore.self) private var projectStore
     @Environment(AppStore.self) private var store
+    @Environment(ProjectStore.self) private var projectStore
 
     @State private var showURLImport = false
-    @State private var urlText = ""
-    @State private var showFolderSheet = false
+    @State private var importURLText = ""
     @State private var pendingDelete: ProjectRecord?
-
-    private var folderLibrary: FolderLibrary { model.folderLibrary }
+    @State private var showClearAllConfirm = false
+    @State private var renaming: ProjectRecord?
+    @State private var renameText = ""
+    @State private var selectionMode = false
+    @State private var selectedIDs: Set<UUID> = []
+    @State private var reorderMode = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: LSTheme.stackSpacing) {
                     header
-                    importStatusCard
+                    if selectionMode { selectionBar }
+                    if reorderMode { reorderBar }
+                    if let status = projectStore.statusMessage {
+                        statusCard(status)
+                    }
                     if projectStore.projects.isEmpty {
                         emptyCard
                     } else {
                         ForEach(projectStore.projects) { project in
-                            NavigationLink(value: project.id) {
-                                projectCard(project)
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button(role: .destructive) {
-                                    pendingDelete = project
-                                } label: {
-                                    Label("删除项目", systemImage: "trash")
-                                }
-                            }
+                            projectRow(project)
                         }
                     }
                 }
@@ -43,256 +39,316 @@ struct ProjectsView: View {
                 .padding(.bottom, 120)
             }
             .scrollIndicators(.hidden)
-            .navigationDestination(for: UUID.self) { id in
-                if let project = projectStore.project(id: id) {
-                    ProjectDetailView(project: project)
-                }
-            }
+            .background { AuroraBackground() }
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            presentPicker(.ipa)
-                        } label: {
-                            Label("系统文件", systemImage: "doc.badge.plus")
-                        }
-                        Button {
-                            if folderLibrary.hasFolder {
-                                showFolderSheet = true
-                            } else {
-                                presentPicker(.folder)
-                            }
-                        } label: {
-                            Label("从文件管理器选择", systemImage: "folder")
-                        }
-                        Button {
-                            urlText = ""
-                            showURLImport = true
-                        } label: {
-                            Label("输入链接", systemImage: "link.badge.plus")
-                        }
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 17, weight: .semibold))
-                    }
-                }
+                ToolbarItem(placement: .topBarLeading) { leadingMenu }
+                ToolbarItem(placement: .topBarTrailing) { importMenu }
             }
             .alert("输入链接", isPresented: $showURLImport) {
-                TextField("https://…/app.ipa", text: $urlText)
+                TextField("https://…/app.ipa", text: $importURLText)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                Button("下载并导入") {
-                    let text = urlText
+                Button("取消", role: .cancel) { importURLText = "" }
+                Button("导入") {
+                    let text = importURLText
+                    importURLText = ""
                     Task { await projectStore.importFromURL(text) }
                 }
-                Button("取消", role: .cancel) {}
             } message: {
-                Text("粘贴 IPA 的直链，下载后自动导入为项目。")
+                Text("粘贴 IPA 直链，下载完成后自动加入项目。")
             }
-            .alert("删除项目", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
+            .alert("重命名", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("项目名称", text: $renameText)
+                Button("取消", role: .cancel) { renaming = nil }
+                Button("保存") {
+                    if let renaming { projectStore.rename(id: renaming.id, title: renameText) }
+                    renaming = nil
+                }
+            } message: {
+                Text("只改项目列表里的显示名，不改 IPA 本身。")
+            }
+            .confirmationDialog("删除这个项目？",
+                                isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+                                titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
-                    if let project = pendingDelete { projectStore.delete(project) }
+                    if let pendingDelete { projectStore.delete(pendingDelete) }
                     pendingDelete = nil
                 }
                 Button("取消", role: .cancel) { pendingDelete = nil }
             } message: {
-                Text("将删除导入的 IPA 文件。已签名的应用记录不受影响，但之后续签需要重新导入。")
+                Text("导入的 IPA 文件会一并删除；已签名记录不受影响。")
             }
-            .sheet(isPresented: $showFolderSheet) {
-                FolderImportSheet { entry in
-                    showFolderSheet = false
+            .confirmationDialog("清空所有项目？", isPresented: $showClearAllConfirm, titleVisibility: .visible) {
+                Button("清空", role: .destructive) { projectStore.deleteAll() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("全部导入的 IPA 会被删除；已签名记录不受影响。")
+            }
+        }
+    }
+
+    // MARK: - 顶栏菜单
+
+    private var leadingMenu: some View {
+        Menu {
+            Button {
+                selectionMode = true
+                reorderMode = false
+            } label: {
+                Label("选择", systemImage: "checkmark.circle")
+            }
+            Button {
+                reorderMode = true
+                selectionMode = false
+            } label: {
+                Label("调整顺序", systemImage: "arrow.up.arrow.down")
+            }
+            Divider()
+            Button(role: .destructive) {
+                showClearAllConfirm = true
+            } label: {
+                Label("清空所有项目", systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "list.bullet")
+                .font(.body.weight(.semibold))
+        }
+        .disabled(projectStore.projects.isEmpty)
+    }
+
+    private var importMenu: some View {
+        Menu {
+            Button {
+                DocumentPickerService.shared.present { urls in
                     Task {
-                        await folderLibrary.withFolderAccess {
-                            await projectStore.importIPA(from: entry.url, sourceKind: .folder)
+                        for url in urls {
+                            await projectStore.importIPA(from: url, sourceKind: .file)
                         }
                     }
                 }
+            } label: {
+                Label("系统文件", systemImage: "doc")
             }
-            .onAppear {
-                Task { await folderLibrary.refresh() }
+            Button {
+                showURLImport = true
+            } label: {
+                Label("输入链接", systemImage: "link")
             }
+        } label: {
+            Image(systemName: "plus")
+                .font(.body.weight(.semibold))
         }
     }
 
-    // MARK: - Header
+    // MARK: - 选择/排序工具条
 
-    private var header: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("项目")
-                    .font(.system(size: 32, weight: .bold, design: .rounded))
-                Text("导入的 IPA，点开即可签名安装")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.lsSecondaryText)
-            }
+    private var selectionBar: some View {
+        HStack(spacing: 10) {
+            Text("已选 \(selectedIDs.count) 项")
+                .font(.subheadline.weight(.semibold))
             Spacer()
+            Button("全选") { selectedIDs = Set(projectStore.projects.map(\.id)) }
+                .font(.subheadline)
+            Button(role: .destructive) {
+                for project in projectStore.projects where selectedIDs.contains(project.id) {
+                    projectStore.delete(project)
+                }
+                selectedIDs.removeAll()
+                selectionMode = false
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+            .font(.subheadline.weight(.semibold))
+            .disabled(selectedIDs.isEmpty)
+            Button("完成") {
+                selectedIDs.removeAll()
+                selectionMode = false
+            }
+            .font(.subheadline.weight(.semibold))
         }
-        .padding(.top, 6)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .glassCard(cornerRadius: LSTheme.cornerM)
     }
+
+    private var reorderBar: some View {
+        HStack {
+            Text("点箭头调整顺序")
+                .font(.subheadline.weight(.semibold))
+            Spacer()
+            Button("完成") { reorderMode = false }
+                .font(.subheadline.weight(.semibold))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .glassCard(cornerRadius: LSTheme.cornerM)
+    }
+
+    // MARK: - 行
 
     @ViewBuilder
-    private var importStatusCard: some View {
-        if projectStore.isImporting {
-            HStack(spacing: 10) {
-                ProgressView().controlSize(.small)
-                Text(projectStore.importStatus ?? "正在导入…")
-                    .font(.footnote)
-                    .foregroundStyle(Color.lsSecondaryText)
-                Spacer()
+    private func projectRow(_ project: ProjectRecord) -> some View {
+        if selectionMode {
+            Button {
+                if selectedIDs.contains(project.id) {
+                    selectedIDs.remove(project.id)
+                } else {
+                    selectedIDs.insert(project.id)
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: selectedIDs.contains(project.id) ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(selectedIDs.contains(project.id) ? LSTheme.teal : Color.lsSecondaryText)
+                    projectCard(project)
+                }
             }
-            .padding(LSTheme.cardPadding)
-            .glassCard(cornerRadius: LSTheme.cornerL)
-        } else if let error = projectStore.lastError {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(LSTheme.rose)
-                Text(error)
-                    .font(.footnote)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
+            .buttonStyle(.plain)
+        } else if reorderMode {
+            HStack(spacing: 12) {
+                projectCard(project)
+                VStack(spacing: 8) {
+                    Button {
+                        projectStore.move(id: project.id, offset: -1)
+                    } label: {
+                        Image(systemName: "chevron.up.circle.fill").font(.title2)
+                    }
+                    Button {
+                        projectStore.move(id: project.id, offset: 1)
+                    } label: {
+                        Image(systemName: "chevron.down.circle.fill").font(.title2)
+                    }
+                }
+                .foregroundStyle(LSTheme.teal)
+            }
+        } else {
+            NavigationLink {
+                ProjectDetailView(projectID: project.id)
+            } label: {
+                projectCard(project)
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                ShareLink(item: project.fileURL) {
+                    Label("分享 IPA", systemImage: "square.and.arrow.up")
+                }
                 Button {
-                    projectStore.lastError = nil
+                    renameText = project.title
+                    renaming = project
                 } label: {
-                    Image(systemName: "xmark.circle.fill")
+                    Label("重命名", systemImage: "pencil")
+                }
+                Divider()
+                Button(role: .destructive) {
+                    pendingDelete = project
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
+            }
+        }
+    }
+
+    private func projectCard(_ project: ProjectRecord) -> some View {
+        HStack(spacing: 14) {
+            ProjectIconView(project: project, size: 56)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(project.title)
+                    .font(.headline)
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                Text(project.bundleID)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(Color.lsSecondaryText)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    InfoPill(text: "v\(project.version)", tint: LSTheme.blue)
+                    InfoPill(text: "插件 \(project.pluginCount)", tint: LSTheme.teal)
+                    if project.hasWatchApp {
+                        InfoPill(text: "Watch", tint: LSTheme.amber)
+                    }
+                    if let record = signedRecord(project) {
+                        InfoPill(text: "已签名 · \(remainingText(record))", tint: LSTheme.green)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+            VStack(alignment: .trailing, spacing: 3) {
+                Text(byteString(project.size))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Color.lsSecondaryText)
+                if !selectionMode && !reorderMode {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(Color.lsSecondaryText)
                 }
             }
-            .padding(LSTheme.cardPadding)
-            .glassCard(cornerRadius: LSTheme.cornerL, tint: LSTheme.rose.opacity(0.12))
         }
+        .padding(LSTheme.cardPadding)
+        .glassCard(cornerRadius: LSTheme.cornerL)
+        .contentShape(RoundedRectangle(cornerRadius: LSTheme.cornerL, style: .continuous))
+    }
+
+    private func signedRecord(_ project: ProjectRecord) -> SignedAppRecord? {
+        store.records.first { $0.bundleID == project.bundleID }
+    }
+
+    private func remainingText(_ record: SignedAppRecord) -> String {
+        let interval = record.expiresAt.timeIntervalSinceNow
+        if interval <= 0 { return "已过期" }
+        let days = Int(interval / 86_400)
+        let hours = Int(interval.truncatingRemainder(dividingBy: 86_400) / 3_600)
+        return days > 0 ? "剩 \(days) 天 \(hours) 小时" : "剩 \(hours) 小时"
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("项目")
+                .font(.largeTitle.weight(.bold))
+            Text("导入的 IPA，点开即可签名安装")
+                .font(.subheadline)
+                .foregroundStyle(Color.lsSecondaryText)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 6)
     }
 
     private var emptyCard: some View {
-        VStack(spacing: 12) {
-            GlassIconBadge(systemImage: "shippingbox.fill", tint: LSTheme.teal, size: 52)
+        VStack(spacing: 10) {
+            Image(systemName: "shippingbox")
+                .font(.largeTitle)
+                .foregroundStyle(Color.lsSecondaryText)
             Text("还没有项目")
                 .font(.headline)
-            Text("点右上角「+」导入 IPA：系统文件、文件管理器文件夹，或粘贴下载链接。也可以在「文件」App 里选「用回环签打开」。")
-                .font(.footnote)
+            Text("点右上角 + 导入 IPA，支持系统文件和链接。")
+                .font(.subheadline)
                 .foregroundStyle(Color.lsSecondaryText)
                 .multilineTextAlignment(.center)
-            GlassProminentButton(title: "导入 IPA", systemImage: "plus", tint: LSTheme.teal) {
-                presentPicker(.ipa)
-            }
         }
         .frame(maxWidth: .infinity)
         .padding(LSTheme.cardPadding)
         .glassCard(cornerRadius: LSTheme.cornerL)
     }
 
-    private func projectCard(_ project: ProjectRecord) -> some View {
-        let signed = store.records.first { $0.bundleID == project.bundleID }
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                ProjectIconView(iconURL: project.iconURL, appName: project.appName)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(project.appName)
-                        .font(.headline)
-                        .lineLimit(1)
-                    Text(project.bundleID)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(Color.lsSecondaryText)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundStyle(Color.lsSecondaryText)
+    private func statusCard(_ status: String) -> some View {
+        HStack(spacing: 10) {
+            if projectStore.isImporting {
+                ProgressView()
+            } else {
+                Image(systemName: "info.circle.fill")
+                    .foregroundStyle(LSTheme.blue)
             }
-            HStack(spacing: 8) {
-                GlassPill(text: project.versionText, systemImage: nil, tint: LSTheme.indigo)
-                GlassPill(text: "插件 \(project.pluginCount)", systemImage: nil, tint: LSTheme.teal)
-                if project.hasWatchApp {
-                    GlassPill(text: "Watch", systemImage: "applewatch", tint: LSTheme.amber)
-                }
-                if let signed {
-                    GlassPill(text: signed.status == .expired ? "已过期" : "已签名 · \(signed.remainingText)",
-                              systemImage: "checkmark.seal.fill",
-                              tint: signed.status == .expired ? LSTheme.rose : LSTheme.mint)
-                }
-                Spacer()
-                Text(project.sizeText)
-                    .font(.caption2)
-                    .foregroundStyle(Color.lsSecondaryText)
-            }
+            Text(status)
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
         }
-        .padding(LSTheme.cardPadding)
-        .glassCard(cornerRadius: LSTheme.cornerL)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .glassCard(cornerRadius: LSTheme.cornerM)
     }
 
-    private func presentPicker(_ mode: DocumentPickerService.Mode) {
-        DocumentPickerService.shared.present(mode: mode) { pickedMode, url in
-            switch pickedMode {
-            case .ipa:
-                Task { await projectStore.importIPA(from: url, sourceKind: .file) }
-            case .folder:
-                Task {
-                    await folderLibrary.pickFolder(url: url)
-                    showFolderSheet = true
-                }
-            }
-        }
-    }
-}
-
-/// 文件管理器文件夹里的 IPA 列表，点选导入为项目。
-struct FolderImportSheet: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    let onPick: (FolderLibrary.Entry) -> Void
-
-    private var folderLibrary: FolderLibrary { model.folderLibrary }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if folderLibrary.isLoading {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("正在扫描文件夹…")
-                    }
-                } else if folderLibrary.entries.isEmpty {
-                    Text("文件夹里还没有 IPA。把安装包放进去后点刷新。")
-                        .foregroundStyle(Color.lsSecondaryText)
-                } else {
-                    ForEach(folderLibrary.entries) { entry in
-                        Button {
-                            onPick(entry)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "shippingbox.fill")
-                                    .foregroundStyle(LSTheme.teal)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(entry.name)
-                                        .font(.footnote.weight(.medium))
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Text(entry.sizeText)
-                                        .font(.caption2)
-                                        .foregroundStyle(Color.lsSecondaryText)
-                                }
-                                Spacer()
-                            }
-                        }
-                    }
-                }
-            }
-            .navigationTitle(folderLibrary.folderName ?? "文件夹")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("完成") { dismiss() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task { await folderLibrary.refresh() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                }
-            }
-            .task { await folderLibrary.refresh() }
-        }
+    private func byteString(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 }
