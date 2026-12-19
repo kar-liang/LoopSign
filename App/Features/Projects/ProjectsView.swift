@@ -254,9 +254,6 @@ struct ProjectsView: View {
                     .lineLimit(1)
                 HStack(spacing: 6) {
                     GlassPill(text: "v\(project.version)", tint: LSTheme.indigo)
-                    if project.hasWatchApp {
-                        GlassPill(text: "Watch", tint: LSTheme.amber)
-                    }
                     if let record = signedRecord(project) {
                         GlassPill(text: "已签名 · \(record.remainingText)", tint: LSTheme.mint)
                     }
