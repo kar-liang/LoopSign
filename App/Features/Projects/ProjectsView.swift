@@ -28,8 +28,10 @@ struct ProjectsView: View {
                     header
                     if selectionMode { selectionBar }
                     if reorderMode { reorderBar }
-                    if let status = projectStore.statusMessage {
-                        statusCard(status)
+                    if let status = projectStore.importStatus {
+                        statusCard(status, isError: false)
+                    } else if let error = projectStore.lastError {
+                        statusCard(error, isError: true)
                     }
                     if projectStore.projects.isEmpty {
                         emptyCard
@@ -291,13 +293,13 @@ struct ProjectsView: View {
         .glassCard(cornerRadius: LSTheme.cornerL)
     }
 
-    private func statusCard(_ status: String) -> some View {
+    private func statusCard(_ status: String, isError: Bool) -> some View {
         HStack(spacing: 10) {
             if projectStore.isImporting {
                 ProgressView()
             } else {
-                Image(systemName: "info.circle.fill")
-                    .foregroundStyle(LSTheme.indigo)
+                Image(systemName: isError ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                    .foregroundStyle(isError ? LSTheme.rose : LSTheme.indigo)
             }
             Text(status)
                 .font(.subheadline)
