@@ -2,7 +2,7 @@ import XCTest
 @testable import LoopSign
 
 /// M2f 安装流水线测试：假 AFC 服务器 + 假 installation_proxy 驱动 InstallFlow 全程，
-/// 覆盖新装、覆盖升级、Upgrade 被拒退回 Install、安装失败清理暂存四条路径。
+/// 覆盖新装、已装应用直接 Install、MissingPackagePath 重传重试、安装失败清理暂存四条路径。
 final class InstallFlowTests: XCTestCase {
 
     private func makeIPAFile(bytes: Int = 1_500_000) throws -> (url: URL, data: Data) {
@@ -26,11 +26,11 @@ final class InstallFlowTests: XCTestCase {
         let progress = ProgressBox()
     }
 
-    private func makeRig(installed: Bool, failUpgrade: Bool = false, installError: String? = nil) -> Rig {
+    private func makeRig(installed: Bool, failFirstInstallMissingPath: Bool = false, installError: String? = nil) -> Rig {
         let afcPair = FakeStreamPair()
         let instPair = FakeStreamPair()
         let afc = FakeAFCServer(stream: afcPair.server)
-        let inst = FakeInstProxyServer(stream: instPair.server, installed: installed, failUpgrade: failUpgrade, installError: installError)
+        let inst = FakeInstProxyServer(stream: instPair.server, installed: installed, failFirstInstallMissingPath: failFirstInstallMissingPath, installError: installError)
         Task { await afc.run() }
         Task { await inst.run() }
         return Rig(flow: InstallFlow(afcStream: afcPair.client, installationProxyStream: instPair.client), afc: afc, inst: inst)
@@ -52,22 +52,24 @@ final class InstallFlowTests: XCTestCase {
         XCTAssertTrue(rig.progress.texts.contains { $0.hasPrefix("安装中") })
     }
 
-    func testRenewalUsesUpgrade() async throws {
+    func testInstalledAppStillUsesInstall() async throws {
         let (url, _) = try makeIPAFile(bytes: 4096)
         defer { try? FileManager.default.removeItem(at: url) }
         let rig = makeRig(installed: true)
         let progress = rig.progress
         try await rig.flow.run(ipaURL: url, bundleID: "com.example.app") { progress.append($0) }
-        XCTAssertEqual(rig.inst.commands, ["Upgrade"], "已装应用（续签）应走 Upgrade")
+        XCTAssertEqual(rig.inst.commands, ["Install"], "已装应用也直接 Install（Upgrade 对异签名旧包必被拒）")
     }
 
-    func testUpgradeRejectedFallsBackToInstall() async throws {
-        let (url, _) = try makeIPAFile(bytes: 4096)
+    func testMissingPackagePathReuploadsAndRetries() async throws {
+        let (url, data) = try makeIPAFile(bytes: 4096)
         defer { try? FileManager.default.removeItem(at: url) }
-        let rig = makeRig(installed: true, failUpgrade: true)
+        let rig = makeRig(installed: true, failFirstInstallMissingPath: true)
         let progress = rig.progress
         try await rig.flow.run(ipaURL: url, bundleID: "com.example.app") { progress.append($0) }
-        XCTAssertEqual(rig.inst.commands, ["Upgrade", "Install"], "Upgrade 被拒应退回 Install（C-7）")
+        XCTAssertEqual(rig.inst.commands, ["Install", "Install"], "MissingPackagePath 应重传后重试 Install")
+        XCTAssertEqual(rig.afc.uploadCount, 2, "应重新上传一次暂存包")
+        XCTAssertEqual(rig.afc.receivedData, data)
     }
 
     func testInstallFailureStillCleansUpAndMarksSent() async throws {
@@ -112,10 +114,12 @@ final class FakeAFCServer: @unchecked Sendable {
     private let lock = NSLock()
     private var _received = Data()
     private var _removed: [String] = []
+    private var _uploadCount = 0
     private var packetNum: UInt64 = 0
 
     var receivedData: Data { lock.lock(); defer { lock.unlock() }; return _received }
     var removedPaths: [String] { lock.lock(); defer { lock.unlock() }; return _removed }
+    var uploadCount: Int { lock.lock(); defer { lock.unlock() }; return _uploadCount }
 
     init(stream: ByteStream) { self.stream = stream }
 
@@ -147,6 +151,7 @@ final class FakeAFCServer: @unchecked Sendable {
         case .makeDir, .fileClose:
             try await sendStatus(0)
         case .fileOpen:
+            lock.lock(); _uploadCount += 1; _received = Data(); lock.unlock()
             var fd = Data(); fd.appendLE(UInt64(42))
             try await send(op: .fileOpenRes, headerPayload: fd, payload: Data())
         case .write:
@@ -178,16 +183,17 @@ final class FakeInstProxyServer: @unchecked Sendable {
     private let stream: ByteStream
     private let lock = NSLock()
     private var installed: Bool
-    private let failUpgrade: Bool
+    private let failFirstInstallMissingPath: Bool
     private let installError: String?
+    private var installAttempts = 0
     private var _commands: [String] = []
 
     var commands: [String] { lock.lock(); defer { lock.unlock() }; return _commands }
 
-    init(stream: ByteStream, installed: Bool, failUpgrade: Bool, installError: String?) {
+    init(stream: ByteStream, installed: Bool, failFirstInstallMissingPath: Bool, installError: String?) {
         self.stream = stream
         self.installed = installed
-        self.failUpgrade = failUpgrade
+        self.failFirstInstallMissingPath = failFirstInstallMissingPath
         self.installError = installError
     }
 
@@ -214,8 +220,9 @@ final class FakeInstProxyServer: @unchecked Sendable {
         case "Install", "Upgrade":
             let command = request["Command"] as? String ?? ""
             lock.lock(); _commands.append(command); lock.unlock()
-            if command == "Upgrade", failUpgrade {
-                try await RSDServiceConnection.sendPlist(["ErrorDescription": "Upgrade not supported (fake)"], over: stream)
+            lock.lock(); installAttempts += 1; let attempt = installAttempts; lock.unlock()
+            if failFirstInstallMissingPath, attempt == 1 {
+                try await RSDServiceConnection.sendPlist(["Error": "MissingPackagePath"], over: stream)
                 return
             }
             if let installError {
