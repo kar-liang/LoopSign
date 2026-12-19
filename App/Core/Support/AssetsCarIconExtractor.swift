@@ -141,7 +141,9 @@ enum AssetsCarIconExtractor {
         guard width > maxSide || height > maxSide else { return uiImage.pngData() }
         let scale = CGFloat(maxSide) / CGFloat(max(width, height))
         let size = CGSize(width: CGFloat(width) * scale, height: CGFloat(height) * scale)
-        let renderer = UIGraphicsImageRenderer(size: size)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
         return renderer.image { _ in uiImage.draw(in: CGRect(origin: .zero, size: size)) }.pngData()
     }
 
