@@ -19,11 +19,13 @@
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>LSHandlerRank</key>
-			<string>Owner</string>
+			<string>Alternate</string>
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>com.loopsign.ipa</string>
 				<string>com.apple.itunes.ipa</string>
+				<string>com.zhosix.sidekite.ipa</string>
+				<string>public.data</string>
 			</array>
 		</dict>
 	</array>
