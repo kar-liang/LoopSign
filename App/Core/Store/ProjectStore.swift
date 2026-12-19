@@ -477,3 +477,26 @@ enum ProjectImportError: LocalizedError {
         }
     }
 }
+
+
+/// 分享导出：把内部 UUID 命名的 IPA 以应用名硬链接到临时目录再分享，
+/// 分享面板里显示的是应用名而不是内部文件名。
+enum ShareExport {
+    static func friendlyURL(source: URL, displayName: String) -> URL {
+        let safe = displayName
+            .components(separatedBy: CharacterSet(charactersIn: "/:\\?%*|\"<>"))
+            .joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (safe.isEmpty ? "App" : safe) + ".ipa"
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ShareExports", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent(name)
+        try? FileManager.default.removeItem(at: destination)
+        do {
+            try FileManager.default.linkItem(at: source, to: destination)
+        } catch {
+            try? FileManager.default.copyItem(at: source, to: destination)
+        }
+        return FileManager.default.fileExists(atPath: destination.path) ? destination : source
+    }
+}

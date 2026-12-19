@@ -221,7 +221,7 @@ struct ProjectsView: View {
             }
             .buttonStyle(.plain)
             .contextMenu {
-                ShareLink(item: project.fileURL) {
+                ShareLink(item: ShareExport.friendlyURL(source: project.fileURL, displayName: project.title)) {
                     Label("分享 IPA", systemImage: "square.and.arrow.up")
                 }
                 Button {

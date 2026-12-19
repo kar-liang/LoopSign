@@ -305,7 +305,7 @@ struct ProjectDetailView: View {
                     .foregroundStyle(LSTheme.rose)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ShareLink(item: URL(fileURLWithPath: record.signedIPAPath)) {
+            ShareLink(item: ShareExport.friendlyURL(source: URL(fileURLWithPath: record.signedIPAPath), displayName: record.appName)) {
                 Label("导出已签名 IPA", systemImage: "square.and.arrow.up")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
