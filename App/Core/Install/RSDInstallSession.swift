@@ -131,15 +131,23 @@ struct InstallFlow {
             let alreadyInstalled = existing[bundleID] != nil
             progress(alreadyInstalled ? "升级安装中 0%" : "安装中 0%")
             installSent = true
+            // 直接用 Install（与 idevice/AltStore 一致）：Upgrade 要求新旧
+            // application-identifier 一致，旧包由其他签名方装时必被拒
+            //（0.1.34 真机：MismatchedApplicationIdentifierEntitlement），
+            // 且失败的 Upgrade 会消费掉暂存包，随后 Install 报 MissingPackagePath。
             do {
-                try await instProxy.install(packagePath: path, bundleId: bundleID, upgrade: alreadyInstalled) { percent in
+                try await instProxy.install(packagePath: path, bundleId: bundleID, upgrade: false) { percent in
                     progress("安装中 \(percent)%")
                 }
-            } catch let error as RemoteXPC.XPCError where alreadyInstalled {
-                // C-7：Upgrade 被拒时退回 Install 一次，原文记日志供真机校准判定。
-                guard case .installFailed(let detail) = error else { throw error }
-                AppLog.warn("install", "Upgrade 被拒（\(detail)），退回 Install 重试")
-                try await instProxy.install(packagePath: path, bundleId: bundleID, upgrade: false) { percent in
+            } catch let error as RemoteXPC.XPCError {
+                guard case .installFailed(let detail) = error, detail.contains("MissingPackagePath") else { throw error }
+                AppLog.warn("install", "暂存包已被设备消费（\(detail)），重新上传后重试安装")
+                let retryPath = "PublicStaging/\(bundleID)-\(UUID().uuidString).ipa"
+                stagedPath = retryPath
+                try await afc.upload(fileURL: ipaURL, to: retryPath) { fraction in
+                    progress("上传安装包 \(Int((fraction * 100).rounded()))%")
+                }
+                try await instProxy.install(packagePath: retryPath, bundleId: bundleID, upgrade: false) { percent in
                     progress("安装中 \(percent)%")
                 }
             }
