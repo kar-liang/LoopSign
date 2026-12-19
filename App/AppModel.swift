@@ -38,6 +38,8 @@ final class AppModel {
         self.folderLibrary = FolderLibrary()
 
         projectStore.migrateLegacyImports(store: store)
+        projectStore.dedupeExistingProjects(store: store)
+        projectStore.backfillMissingIcons()
         engine.projectSettingsProvider = { [weak self] path in
             self?.projectStore.projects.first { $0.fileURL.path == path }?.signSettings
         }

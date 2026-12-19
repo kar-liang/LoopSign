@@ -244,6 +244,94 @@ final class ProjectStore {
         }
     }
 
+    /// 启动时清理完全重复的项目（同 Bundle ID + 版本 + build + 文件大小）。
+    /// 旧版 Imports 迁移不去重，同一 IPA 导入多次会攒出多份一模一样的卡片；
+    /// 这里只合并字节级等价的重复，不同版本/不同大小的同名项目保留（可故意留多版本）。
+    /// 保留者优先已签记录引用的那份，其次带重命名/签名设置的，再次最早导入的；
+    /// 被合并者的文件删除，已签记录改指保留者，续签不受影响。
+    func dedupeExistingProjects(store: AppStore) {
+        let referencedPaths = Set(store.records.map(\.originalIPAPath))
+        let outcome = Self.deduplicatedProjects(projects, referencedPaths: referencedPaths)
+        guard !outcome.removed.isEmpty else { return }
+        let keptByGroup = Dictionary(uniqueKeysWithValues: outcome.kept.map { (Self.duplicateKey($0), $0) })
+        for removed in outcome.removed {
+            if let keeper = keptByGroup[Self.duplicateKey(removed)] {
+                for record in store.records where record.originalIPAPath == removed.fileURL.path {
+                    store.update(id: record.id) { $0.originalIPAPath = keeper.fileURL.path }
+                }
+            }
+            try? FileManager.default.removeItem(at: removed.fileURL)
+            if let iconURL = removed.iconURL { try? FileManager.default.removeItem(at: iconURL) }
+        }
+        projects = outcome.kept
+        persist()
+        AppLog.info("import", "重复项目已合并：清理 \(outcome.removed.count) 份完全重复的导入")
+    }
+
+    /// 纯逻辑：把完全重复的项目合并为一份。保留者占组内首次出现的位置，
+    /// 顺序不乱；保留者缺重命名/签名设置时从被合并者继承。
+    nonisolated static func deduplicatedProjects(_ projects: [ProjectRecord],
+                                                 referencedPaths: Set<String>) -> (kept: [ProjectRecord], removed: [ProjectRecord]) {
+        var groups: [String: [ProjectRecord]] = [:]
+        var groupOrder: [String] = []
+        for project in projects {
+            let key = duplicateKey(project)
+            if groups[key] == nil { groupOrder.append(key) }
+            groups[key, default: []].append(project)
+        }
+        var kept: [ProjectRecord] = []
+        var removed: [ProjectRecord] = []
+        for key in groupOrder {
+            let members = groups[key] ?? []
+            guard members.count > 1 else {
+                kept.append(contentsOf: members)
+                continue
+            }
+            var keeper = members.min { lhs, rhs in
+                keeperRank(lhs, referencedPaths: referencedPaths) < keeperRank(rhs, referencedPaths: referencedPaths)
+            } ?? members[0]
+            for member in members where member.id != keeper.id {
+                if keeper.renamedTitle == nil { keeper.renamedTitle = member.renamedTitle }
+                if keeper.signSettings == nil { keeper.signSettings = member.signSettings }
+                removed.append(member)
+            }
+            kept.append(keeper)
+        }
+        return (kept, removed)
+    }
+
+    private nonisolated static func duplicateKey(_ project: ProjectRecord) -> String {
+        // 大小为 0 的记录信息不全，不参与合并（key 带 id 使其自成一组）
+        guard project.size > 0 else { return "unique-\(project.id.uuidString)" }
+        return "\(project.bundleID)|\(project.version)|\(project.buildNumber)|\(project.size)"
+    }
+
+    private nonisolated static func keeperRank(_ project: ProjectRecord, referencedPaths: Set<String>) -> (Int, Date) {
+        let referenced = referencedPaths.contains(project.fileURL.path) ? 0 : 1
+        let customized = (project.renamedTitle != nil || project.signSettings != nil) ? 0 : 1
+        return (referenced * 2 + customized, project.importedAt)
+    }
+
+    /// 给还没有图标的项目补提取一次（旧版本提取不到的 Assets.car 图标等）。
+    func backfillMissingIcons() {
+        var changed = false
+        for index in projects.indices where projects[index].iconRelativePath == nil {
+            let project = projects[index]
+            guard FileManager.default.fileExists(atPath: project.fileURL.path) else { continue }
+            let extracted = IPAIconExtractor.extract(from: project.fileURL)
+            guard let iconData = extracted.iconData else { continue }
+            let iconURL = iconsDirectory.appendingPathComponent("\(project.id.uuidString).png")
+            try? FileManager.default.createDirectory(at: iconsDirectory, withIntermediateDirectories: true)
+            guard (try? iconData.write(to: iconURL, options: [.atomic])) != nil else { continue }
+            projects[index].iconRelativePath = "Projects/Icons/\(project.id.uuidString).png"
+            changed = true
+        }
+        if changed {
+            persist()
+            AppLog.info("import", "已为缺少图标的项目补提取图标")
+        }
+    }
+
     // MARK: - 内部
 
     private func upsert(_ record: ProjectRecord) {
