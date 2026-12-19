@@ -1,7 +1,7 @@
 import Foundation
 
 /// 项目级签名设置（详情页可改，续签时复用同一套）。
-struct ProjectSignSettings: Codable, Equatable, Sendable {
+struct ProjectSignSettings: Codable, Equatable, Hashable, Sendable {
     /// 自定义 Bundle ID；留空用原包的。改成 SideKite 的带后缀 ID 可覆盖其副本保数据。
     var customBundleID: String = ""
     /// 自定义应用名；留空用原名。
