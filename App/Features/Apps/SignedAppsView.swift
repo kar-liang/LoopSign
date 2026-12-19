@@ -290,7 +290,7 @@ struct SignedAppDetailView: View {
             GlassButton(title: "重新安装已签包", systemImage: "arrow.down.app", isEnabled: !engine.isRunning) {
                 Task { await engine.installSigned(record) }
             }
-            ShareLink(item: ShareExport.friendlyURL(source: URL(fileURLWithPath: record.signedIPAPath), displayName: record.appName)) {
+            ShareLink(item: ShareExport.friendlyURL(source: URL(fileURLWithPath: record.signedIPAPath), displayName: record.name)) {
                 Label("导出已签名 IPA", systemImage: "square.and.arrow.up")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
