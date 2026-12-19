@@ -36,13 +36,16 @@ enum IPAIconExtractor {
         let appPath = String(infoEntry.name.dropLast("/Info.plist".count))
 
         var candidates: [String] = []
+        var iconName: String?
         if let data = try? reader.read(infoEntry),
            let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] {
             var iconFiles: [String] = []
             if let icons = plist["CFBundleIcons"] as? [String: Any],
-               let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
-               let files = primary["CFBundleIconFiles"] as? [String] {
-                iconFiles = files
+               let primary = icons["CFBundlePrimaryIcon"] as? [String: Any] {
+                if let files = primary["CFBundleIconFiles"] as? [String] {
+                    iconFiles = files
+                }
+                iconName = primary["CFBundleIconName"] as? String
             }
             if iconFiles.isEmpty, let files = plist["CFBundleIconFiles"] as? [String] {
                 iconFiles = files
@@ -77,6 +80,13 @@ enum IPAIconExtractor {
             .sorted { $0.uncompressedSize > $1.uncompressedSize }
         for entry in fallback {
             if let data = try? reader.read(entry), isPNG(data) { return data }
+        }
+
+        // 兜底：图标只在 Assets.car 里（无散装 PNG 的包，如 Icon Composer 产物）
+        if let carEntry = reader.entry(named: "\(appPath)/Assets.car"),
+           carEntry.uncompressedSize <= 128_000_000,
+           let carData = try? reader.read(carEntry) {
+            return AssetsCarIconExtractor.iconData(carData: carData, preferredIconName: iconName)
         }
         return nil
     }
