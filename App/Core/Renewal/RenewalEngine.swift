@@ -28,6 +28,9 @@ final class RenewalEngine {
     private(set) var isRunning = false
     private(set) var lastRunAt: Date?
 
+    /// 按原包路径查项目当前签名设置（AppModel 注入）；续签优先用它，改设置即生效。
+    var projectSettingsProvider: ((String) -> ProjectSignSettings?)?
+
     private let store: AppStore
     private let account: AppleIDSession
     private let vpn: LoopbackVPNManager
@@ -49,7 +52,7 @@ final class RenewalEngine {
     /// 检查所有到期记录并逐个续签。后台任务、回环连接、手动刷新都走这里。
     func runIfNeeded(force: Bool = false) async {
         guard !isRunning else { return }
-        guard store.settings.autoRenewEnabled else {
+        guard force || store.settings.autoRenewEnabled else {
             lastRunAt = Date()
             return
         }
@@ -84,7 +87,7 @@ final class RenewalEngine {
 
         for record in due {
             if Task.isCancelled { break }
-            await renew(record)
+            await renewRecord(record)
         }
         progress = Progress(recordID: nil, appName: "", phase: .finished, detail: "本轮续签完成")
     }
@@ -106,6 +109,16 @@ final class RenewalEngine {
     // MARK: - 续签单个应用
 
     func renew(_ record: SignedAppRecord) async {
+        guard !isRunning else {
+            AppLog.info("renewal", "已有签名任务在运行，续签请求忽略")
+            return
+        }
+        isRunning = true
+        defer { isRunning = false; lastRunAt = Date() }
+        await renewRecord(record)
+    }
+
+    private func renewRecord(_ record: SignedAppRecord) async {
         progress = Progress(recordID: record.id, appName: record.name, phase: .preparing, detail: "准备续签")
         var updated = record
         updated.lastRenewalAttemptAt = Date()
@@ -113,9 +126,10 @@ final class RenewalEngine {
 
         do {
             let inputURL = try originalURL(for: updated)
-            let modified = try IPAModifier.apply(settings: updated.signSettings ?? ProjectSignSettings(), to: inputURL)
+            let liveSettings = projectSettingsProvider?(updated.originalIPAPath) ?? updated.signSettings ?? ProjectSignSettings()
+            let modified = try IPAModifier.apply(settings: liveSettings, to: inputURL)
             defer { if modified.isTemporary { try? FileManager.default.removeItem(at: modified.url) } }
-            let result = try await prepareSignedIPA(appleID: updated.appleID, bundleID: updated.bundleID, inputURL: modified.url, outputFileName: updated.signSettings?.outputFileName ?? "")
+            let result = try await prepareSignedIPA(appleID: updated.appleID, bundleID: updated.bundleID, inputURL: modified.url, outputFileName: liveSettings.outputFileName)
 
             progress = Progress(recordID: record.id, appName: record.name, phase: .installing, detail: "覆盖安装到设备")
             try await installer.install(ipaURL: result.signedURL, bundleID: updated.bundleID) { [weak self] text in

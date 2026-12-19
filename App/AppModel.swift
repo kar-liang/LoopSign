@@ -38,6 +38,9 @@ final class AppModel {
         self.folderLibrary = FolderLibrary()
 
         projectStore.migrateLegacyImports(store: store)
+        engine.projectSettingsProvider = { [weak self] path in
+            self?.projectStore.projects.first { $0.fileURL.path == path }?.signSettings
+        }
 
         scheduler.register()
         scheduler.scheduleNext()

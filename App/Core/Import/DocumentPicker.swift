@@ -76,12 +76,14 @@ final class DocumentPickerService: NSObject, UIDocumentPickerDelegate {
         let mode = currentMode
         let handler = onPick
         cleanup(controller)
-        guard let mode, let url = urls.first else {
+        guard let mode, !urls.isEmpty else {
             AppLog.info("import", "文档选择器返回空结果")
             return
         }
-        AppLog.info("import", "文档选择器选中：\(url.lastPathComponent)")
-        handler?(mode, url)
+        AppLog.info("import", "文档选择器选中 \(urls.count) 个文件")
+        for url in urls {
+            handler?(mode, url)
+        }
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {

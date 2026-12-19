@@ -92,6 +92,15 @@ enum IPAModifier {
             }
         }
 
+        if let companion = plist["WKCompanionAppBundleIdentifier"] as? String,
+           newBundleID != oldBundleID {
+            if companion == oldBundleID {
+                plist["WKCompanionAppBundleIdentifier"] = newBundleID
+            } else if companion.hasPrefix(oldBundleID + ".") {
+                plist["WKCompanionAppBundleIdentifier"] = newBundleID + companion.dropFirst(oldBundleID.count)
+            }
+        }
+
         if isMainApp {
             let name = settings.customAppName.trimmingCharacters(in: .whitespaces)
             if !name.isEmpty {
