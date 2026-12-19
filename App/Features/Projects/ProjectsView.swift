@@ -18,6 +18,11 @@ struct ProjectsView: View {
 
     var body: some View {
         NavigationStack {
+            listContent
+        }
+    }
+
+    private var listContent: some View {
             ScrollView {
                 VStack(spacing: LSTheme.stackSpacing) {
                     header
@@ -85,7 +90,6 @@ struct ProjectsView: View {
             } message: {
                 Text("全部导入的 IPA 会被删除；已签名记录不受影响。")
             }
-        }
     }
 
     // MARK: - 顶栏菜单
@@ -120,12 +124,8 @@ struct ProjectsView: View {
     private var importMenu: some View {
         Menu {
             Button {
-                DocumentPickerService.shared.present { urls in
-                    Task {
-                        for url in urls {
-                            await projectStore.importIPA(from: url, sourceKind: .file)
-                        }
-                    }
+                DocumentPickerService.shared.present(mode: .ipa) { _, url in
+                    Task { await projectStore.importIPA(from: url, sourceKind: .file) }
                 }
             } label: {
                 Label("系统文件", systemImage: "doc")
@@ -224,7 +224,7 @@ struct ProjectsView: View {
             }
         } else {
             NavigationLink {
-                ProjectDetailView(projectID: project.id)
+                ProjectDetailView(project: project)
             } label: {
                 projectCard(project)
             }
@@ -251,7 +251,7 @@ struct ProjectsView: View {
 
     private func projectCard(_ project: ProjectRecord) -> some View {
         HStack(spacing: 14) {
-            ProjectIconView(project: project, size: 56)
+            ProjectIconView(iconURL: project.iconURL, appName: project.title, size: 56)
             VStack(alignment: .leading, spacing: 3) {
                 Text(project.title)
                     .font(.headline)
@@ -262,13 +262,13 @@ struct ProjectsView: View {
                     .foregroundStyle(Color.lsSecondaryText)
                     .lineLimit(1)
                 HStack(spacing: 6) {
-                    InfoPill(text: "v\(project.version)", tint: LSTheme.blue)
-                    InfoPill(text: "插件 \(project.pluginCount)", tint: LSTheme.teal)
+                    GlassPill(text: "v\(project.version)", tint: LSTheme.indigo)
+                    GlassPill(text: "插件 \(project.pluginCount)", tint: LSTheme.teal)
                     if project.hasWatchApp {
-                        InfoPill(text: "Watch", tint: LSTheme.amber)
+                        GlassPill(text: "Watch", tint: LSTheme.amber)
                     }
                     if let record = signedRecord(project) {
-                        InfoPill(text: "已签名 · \(remainingText(record))", tint: LSTheme.green)
+                        GlassPill(text: "已签名 · \(record.remainingText)", tint: LSTheme.mint)
                     }
                 }
             }
@@ -293,13 +293,6 @@ struct ProjectsView: View {
         store.records.first { $0.bundleID == project.bundleID }
     }
 
-    private func remainingText(_ record: SignedAppRecord) -> String {
-        let interval = record.expiresAt.timeIntervalSinceNow
-        if interval <= 0 { return "已过期" }
-        let days = Int(interval / 86_400)
-        let hours = Int(interval.truncatingRemainder(dividingBy: 86_400) / 3_600)
-        return days > 0 ? "剩 \(days) 天 \(hours) 小时" : "剩 \(hours) 小时"
-    }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -336,7 +329,7 @@ struct ProjectsView: View {
                 ProgressView()
             } else {
                 Image(systemName: "info.circle.fill")
-                    .foregroundStyle(LSTheme.blue)
+                    .foregroundStyle(LSTheme.indigo)
             }
             Text(status)
                 .font(.subheadline)

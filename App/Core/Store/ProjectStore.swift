@@ -258,12 +258,6 @@ final class ProjectStore {
             let metadata = try IPAInspector.inspect(url: destination)
             let extracted = IPAIconExtractor.extract(from: destination)
             var iconRelativePath: String?
-    /// 详情页的签名设置（Bundle ID、应用名等），续签复用。
-    var signSettings: ProjectSignSettings?
-    /// 用户重命名的项目标题；nil 用 IPA 内的应用名。
-    var renamedTitle: String?
-
-    var title: String { renamedTitle ?? appName }
             if let iconData = extracted.iconData {
                 let iconURL = iconsDirectory.appendingPathComponent("\(id.uuidString).png")
                 try iconData.write(to: iconURL, options: [.atomic])
