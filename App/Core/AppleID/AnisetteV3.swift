@@ -7,6 +7,9 @@ import Security
 struct AnisetteV3State: Codable, Equatable {
     var identifier: Data
     var adiPB: Data?
+    /// adi_pb 是在哪台服务器上配给的：adi_pb 不能跨服务器用（各家 ADI 实现状态格式不同），
+    /// 换服务器先重新配给（2026-12-20 自建服务器切换需求）。
+    var provisionedServer: String?
 
     var isProvisioned: Bool { adiPB != nil }
 
@@ -90,7 +93,7 @@ actor AnisetteV3Provider {
         guard info.isUsableForRemoteLogin else {
             throw AnisetteV3Error.unusableClientInfo(info.kind)
         }
-        if !state.isProvisioned {
+        if !state.isProvisioned || state.provisionedServer != server {
             try await provision(server: server, clientInfo: info)
         }
         do {
@@ -101,6 +104,7 @@ actor AnisetteV3Provider {
             guard Self.needsReprovision(error) else { throw error }
             AppLog.warn("anisette", "服务器要求重新配给，清除旧 adi_pb 后重试")
             state.adiPB = nil
+            state.provisionedServer = nil
             Self.persist(state)
             try await provision(server: server, clientInfo: info)
             return try await fetchHeaders(server: server, clientInfo: info, sim: sim)
@@ -253,7 +257,7 @@ actor AnisetteV3Provider {
                               let adiPB = Data(base64Encoded: encoded) else {
                             throw AnisetteV3Error.provisioning("配给成功消息缺少 adi_pb")
                         }
-                        await self.storeProvisioned(adiPB: adiPB)
+                        await self.storeProvisioned(adiPB: adiPB, server: server)
                         AppLog.info("anisette", "配给成功，adi_pb \(adiPB.count) 字节")
                         return
                     case "Timeout":
@@ -277,8 +281,9 @@ actor AnisetteV3Provider {
         return text.contains("-45061") || text.contains("reprovision") || text.contains("not provisioned")
     }
 
-    private func storeProvisioned(adiPB: Data) {
+    private func storeProvisioned(adiPB: Data, server: String) {
         state.adiPB = adiPB
+        state.provisionedServer = server
         Self.persist(state)
     }
 

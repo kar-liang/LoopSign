@@ -63,4 +63,18 @@ final class AnisetteStateTests: XCTestCase {
         XCTAssertFalse(AnisetteV3Provider.needsReprovision(AnisetteV3Error.server("client_info HTTP 502")))
         XCTAssertFalse(AnisetteV3Provider.needsReprovision(AnisetteV3Error.server("get_headers HTTP 500")))
     }
+
+    func testProvisionedServerRoundtripAndLegacyDecode() throws {
+        var state = AnisetteV3State.fresh()
+        state.adiPB = Data([1, 2, 3])
+        state.provisionedServer = "https://ani.example.com"
+        let decoded = try JSONDecoder().decode(AnisetteV3State.self, from: JSONEncoder().encode(state))
+        XCTAssertEqual(decoded, state)
+
+        // 旧版状态 JSON 没有 provisionedServer 键，应能解码为 nil。
+        let legacy = #"{"identifier":"AAECAwQFBgcICQoLDA0ODw==","adiPB":"AQID"}"#
+        let legacyState = try JSONDecoder().decode(AnisetteV3State.self, from: Data(legacy.utf8))
+        XCTAssertNil(legacyState.provisionedServer)
+        XCTAssertTrue(legacyState.isProvisioned)
+    }
 }
