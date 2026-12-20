@@ -3,9 +3,9 @@ import UIKit
 
 /// 全局设计令牌：圆角、品牌色、间距。
 enum LSTheme {
-    static let cornerXL: CGFloat = 30
-    static let cornerL: CGFloat = 24
-    static let cornerM: CGFloat = 18
+    static let cornerXL: CGFloat = 24
+    static let cornerL: CGFloat = 20
+    static let cornerM: CGFloat = 14
 
     static let teal = Color(red: 0.10, green: 0.70, blue: 0.72)
     static let indigo = Color(red: 0.30, green: 0.36, blue: 0.95)

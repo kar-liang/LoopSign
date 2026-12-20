@@ -2,6 +2,7 @@
 # 云构建：生成 Xcode 工程并编译未签名 IPA（无内置 VPN 扩展，隧道由外部软件提供）。
 # 产出：build/LoopSign-unsigned.ipa
 set -euo pipefail
+python3 scripts/make_icon.py
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"

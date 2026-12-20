@@ -43,8 +43,20 @@ final class AnisetteStateTests: XCTestCase {
         XCTAssertFalse(AnisetteClientInfo(clientInfo: "", userAgent: "").isUsableForRemoteLogin)
     }
 
+    func testClientInfoNormalizedForApple() {
+        // mac-ani.jkcoxson.com 的真实 client_info（2026-12-20 实测）：GSA 对 <macOS;…> 拼写回 503，
+        // 发给 Apple 前必须归一成 <Mac OS X;…>，机型/版本/构建号不动。
+        let macAni = AnisetteClientInfo(clientInfo: "<Mac15,7> <macOS;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>", userAgent: "akd/1.0 CFNetwork/808.1.4")
+        XCTAssertEqual(macAni.normalizedForApple, "<Mac15,7> <Mac OS X;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>")
+        // 已是 Mac OS X 拼写（new.ani.sidestore.io / ani3）原样通过。
+        let sideStore = "<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+        XCTAssertEqual(AnisetteClientInfo.normalizedForApple(sideStore), sideStore)
+        // 非 macOS 的 client-info 不受影响。
+        XCTAssertEqual(AnisetteClientInfo.normalizedForApple("<Windows;10.0> <com.apple.AuthKit/1>"), "<Windows;10.0> <com.apple.AuthKit/1>")
+    }
+
     func testServerNormalization() {
-        XCTAssertEqual(AnisetteVault.normalizedServer("ani.sidestore.io"), "https://win.ani.sidestore.io")
+        XCTAssertEqual(AnisetteVault.normalizedServer("ani.sidestore.io"), "https://ani.sidestore.io")
         XCTAssertEqual(AnisetteVault.normalizedServer("http://ani.example.com/"), "https://ani.example.com")
         XCTAssertEqual(AnisetteVault.normalizedServer("https://ani.jkcoxson.com"), "https://ani.jkcoxson.com")
     }
@@ -54,5 +66,35 @@ final class AnisetteStateTests: XCTestCase {
         XCTAssertFalse(redacted.contains("yuan.test@icloud.com"))
         XCTAssertFalse(redacted.contains("abc123"))
         XCTAssertTrue(redacted.contains("y***@icloud.com"))
+    }
+
+    func testNeedsReprovisionDetection() {
+        XCTAssertTrue(AnisetteV3Provider.needsReprovision(
+            AnisetteV3Error.server("not provisioned for this server (-45061); reprovision required: adi_pb is not modern-profile state")))
+        XCTAssertTrue(AnisetteV3Provider.needsReprovision(AnisetteV3Error.server("Reprovision required")))
+        XCTAssertFalse(AnisetteV3Provider.needsReprovision(AnisetteV3Error.server("client_info HTTP 502")))
+        XCTAssertFalse(AnisetteV3Provider.needsReprovision(AnisetteV3Error.server("get_headers HTTP 500")))
+    }
+
+    func testProvisionedServerRoundtripAndLegacyDecode() throws {
+        var state = AnisetteV3State.fresh()
+        state.adiPB = Data([1, 2, 3])
+        state.provisionedServer = "https://ani.example.com"
+        let decoded = try JSONDecoder().decode(AnisetteV3State.self, from: JSONEncoder().encode(state))
+        XCTAssertEqual(decoded, state)
+
+        // 旧版状态 JSON 没有 provisionedServer 键，应能解码为 nil。
+        let legacy = #"{"identifier":"AAECAwQFBgcICQoLDA0ODw==","adiPB":"AQID"}"#
+        let legacyState = try JSONDecoder().decode(AnisetteV3State.self, from: Data(legacy.utf8))
+        XCTAssertNil(legacyState.provisionedServer)
+        XCTAssertTrue(legacyState.isProvisioned)
+    }
+
+    func testSessionExpiredDetection() {
+        XCTAssertTrue(DeveloperServicesClient.isSessionExpired(code: 1100, message: "Your session has expired. Please log in."))
+        XCTAssertTrue(DeveloperServicesClient.isSessionExpired(code: 1100, message: ""))
+        XCTAssertTrue(DeveloperServicesClient.isSessionExpired(code: 0, message: "Your session has expired"))
+        XCTAssertFalse(DeveloperServicesClient.isSessionExpired(code: 7460, message: "certificate exists"))
+        XCTAssertFalse(DeveloperServicesClient.isSessionExpired(code: 35, message: "invalid team"))
     }
 }

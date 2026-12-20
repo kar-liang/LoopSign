@@ -7,6 +7,9 @@ import Security
 struct AnisetteV3State: Codable, Equatable {
     var identifier: Data
     var adiPB: Data?
+    /// adi_pb 是在哪台服务器上配给的：adi_pb 不能跨服务器用（各家 ADI 实现状态格式不同），
+    /// 换服务器先重新配给（2026-12-20 自建服务器切换需求）。
+    var provisionedServer: String?
 
     var isProvisioned: Bool { adiPB != nil }
 
@@ -71,10 +74,10 @@ actor AnisetteV3Provider {
 
     var isProvisioned: Bool { state.isProvisioned }
 
-    /// 取一份新的 anisette 头。单次最多尝试 2 个服务器（防锁号预算）。
+    /// 取一份新的 anisette 头。单次最多尝试 3 个服务器；取头失败不消耗登录尝试（还没走到 SRP）。
     func headers(sim: String? = nil) async throws -> AnisetteHeaders {
         var lastError: Error?
-        for server in servers.prefix(2) {
+        for server in servers.prefix(3) {
             do {
                 return try await headers(from: server, sim: sim)
             } catch {
@@ -90,10 +93,22 @@ actor AnisetteV3Provider {
         guard info.isUsableForRemoteLogin else {
             throw AnisetteV3Error.unusableClientInfo(info.kind)
         }
-        if !state.isProvisioned {
+        if !state.isProvisioned || state.provisionedServer != server {
             try await provision(server: server, clientInfo: info)
         }
-        return try await fetchHeaders(server: server, clientInfo: info, sim: sim)
+        do {
+            return try await fetchHeaders(server: server, clientInfo: info, sim: sim)
+        } catch {
+            // 服务器换了 ADI 身份档案后旧 adi_pb 被拒（-45061 reprovision required）：
+            // 清掉旧配给重新配给一次再重试（2026-12-20 jkcoxson 换 Mac 档案实测）。
+            guard Self.needsReprovision(error) else { throw error }
+            AppLog.warn("anisette", "服务器要求重新配给，清除旧 adi_pb 后重试")
+            state.adiPB = nil
+            state.provisionedServer = nil
+            Self.persist(state)
+            try await provision(server: server, clientInfo: info)
+            return try await fetchHeaders(server: server, clientInfo: info, sim: sim)
+        }
     }
 
     // MARK: - client_info
@@ -234,7 +249,11 @@ actor AnisetteV3Provider {
                             extraHeaders: provisioningHeaders)
                         guard let ptm = response["ptm"] as? String,
                               let tk = response["tk"] as? String else {
-                            throw AnisetteV3Error.provisioning("midFinishProvisioning 响应缺少 ptm/tk")
+                            // 把苹果的实际返回带进日志：自建服务器配给失败时能定位是 cpim 被拒还是格式问题
+                            let keys = response.keys.sorted().joined(separator: ",")
+                            let err = (response["error"] as? String) ?? (response["errorMessage"] as? String) ?? ""
+                            AppLog.warn("anisette", "midFinishProvisioning 无 ptm/tk，响应键：\(keys) \(err)")
+                            throw AnisetteV3Error.provisioning("midFinishProvisioning 响应缺少 ptm/tk（键：\(keys)）")
                         }
                         try await Self.sendJSON(task, ["ptm": ptm, "tk": tk])
                     case "ProvisioningSuccess":
@@ -242,7 +261,7 @@ actor AnisetteV3Provider {
                               let adiPB = Data(base64Encoded: encoded) else {
                             throw AnisetteV3Error.provisioning("配给成功消息缺少 adi_pb")
                         }
-                        await self.storeProvisioned(adiPB: adiPB)
+                        await self.storeProvisioned(adiPB: adiPB, server: server)
                         AppLog.info("anisette", "配给成功，adi_pb \(adiPB.count) 字节")
                         return
                     case "Timeout":
@@ -261,8 +280,14 @@ actor AnisetteV3Provider {
         }
     }
 
-    private func storeProvisioned(adiPB: Data) {
+    static func needsReprovision(_ error: Error) -> Bool {
+        let text = error.localizedDescription.lowercased()
+        return text.contains("-45061") || text.contains("reprovision") || text.contains("not provisioned")
+    }
+
+    private func storeProvisioned(adiPB: Data, server: String) {
         state.adiPB = adiPB
+        state.provisionedServer = server
         Self.persist(state)
     }
 

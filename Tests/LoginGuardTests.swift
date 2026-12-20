@@ -75,4 +75,51 @@ final class LoginGuardTests: XCTestCase {
         XCTAssertEqual(AuthFailureKind.classify(AppleAuthError.network("HTTP 503")), .busy)
         XCTAssertEqual(AuthFailureKind.classify(AppleAuthError.network("timed out")), .other)
     }
+
+    // MARK: - 按账号隔离（LoginGuardStore）
+
+    func testStoreIsolatesAccounts() {
+        var store = LoginGuardStore()
+        store.recordFailure(for: "a@example.com", .rejection, now: t0)
+        store.recordFailure(for: "a@example.com", .rejection, now: t0)
+        // A 进入暂停，B 不受连带
+        XCTAssertFalse(store.canAttempt(for: "a@example.com", manual: true, now: t0.addingTimeInterval(60)))
+        XCTAssertTrue(store.canAttempt(for: "b@example.com", manual: true, now: t0.addingTimeInterval(60)))
+        XCTAssertTrue(store.canAttempt(for: "b@example.com", manual: false, now: t0.addingTimeInterval(60)))
+        // B 的成功不清掉 A 的暂停
+        store.recordSuccess(for: "b@example.com")
+        XCTAssertFalse(store.canAttempt(for: "a@example.com", manual: true, now: t0.addingTimeInterval(60)))
+        // A 成功后恢复
+        store.recordSuccess(for: "a@example.com")
+        XCTAssertTrue(store.canAttempt(for: "a@example.com", manual: true, now: t0.addingTimeInterval(60)))
+    }
+
+    func testStoreNeedsInteractiveManualExceptionPerAccount() {
+        var store = LoginGuardStore()
+        store.recordFailure(for: "a@example.com", .needsInteractive, now: t0)
+        // 手动例外只对该账号生效：A 手动可试、静默不可；B 静默也可试
+        XCTAssertTrue(store.canAttempt(for: "a@example.com", manual: true, now: t0.addingTimeInterval(60)))
+        XCTAssertFalse(store.canAttempt(for: "a@example.com", manual: false, now: t0.addingTimeInterval(60)))
+        XCTAssertTrue(store.canAttempt(for: "b@example.com", manual: false, now: t0.addingTimeInterval(60)))
+    }
+
+    func testStoreRoundtrip() throws {
+        var store = LoginGuardStore()
+        store.recordFailure(for: "a@example.com", .locked, now: t0)
+        store.recordFailure(for: "b@example.com", .rejection, now: t0)
+        let data = try JSONEncoder().encode(store)
+        let decoded = try JSONDecoder().decode(LoginGuardStore.self, from: data)
+        XCTAssertEqual(decoded, store)
+        XCTAssertFalse(decoded.canAttempt(for: "a@example.com", manual: true, now: t0.addingTimeInterval(60)))
+        XCTAssertTrue(decoded.canAttempt(for: "b@example.com", manual: true, now: t0.addingTimeInterval(60)))
+    }
+
+    func testStoreSeedDoesNotOverwrite() {
+        var store = LoginGuardStore()
+        var existing = LoginGuard()
+        existing.recordFailure(.locked, now: t0)
+        store.seed(existing, for: "a@example.com")
+        store.seed(LoginGuard(), for: "a@example.com")
+        XCTAssertFalse(store.canAttempt(for: "a@example.com", manual: true, now: t0.addingTimeInterval(60)))
+    }
 }

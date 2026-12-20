@@ -100,7 +100,7 @@ final class RenewalScheduler {
             if let error = record.lastRenewalError {
                 body += "上次续签失败：\(error)"
             } else {
-                body += "连接 LocalDevVPN 并打开回环签即可自动续签。"
+                body += "连接 LocalDevVPN 并打开环签即可自动续签。"
             }
             content.body = body
             content.sound = .default

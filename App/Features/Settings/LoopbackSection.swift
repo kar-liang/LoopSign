@@ -1,6 +1,7 @@
 import SwiftUI
 
-struct LoopView: View {
+/// 设置页「回环隧道」区：隧道状态、链路诊断、工作原理（自原隧道页迁移）。
+struct LoopbackSection: View {
     @Environment(AppModel.self) private var model
     @Environment(LoopbackVPNManager.self) private var vpn
     @Environment(PairingStore.self) private var pairing
@@ -10,38 +11,14 @@ struct LoopView: View {
     @State private var isRSDProbing = false
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: LSTheme.stackSpacing) {
-                header
-                heroCard
-                diagnosticsCard
-                renewalCard
-                principleCard
-            }
-            .padding(.horizontal, LSTheme.pagePadding)
-            .padding(.top, 8)
-            .padding(.bottom, 120)
+        VStack(spacing: LSTheme.stackSpacing) {
+            heroCard
+            diagnosticsCard
+            principleCard
         }
-        .scrollIndicators(.hidden)
         .task {
             await vpn.refresh()
         }
-    }
-
-    // MARK: - Header
-
-    private var header: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("外部隧道")
-                    .font(.system(size: 32, weight: .bold, design: .rounded))
-                Text("由 LocalDevVPN / StosVPN 提供，回环签只负责检测与续签")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.lsSecondaryText)
-            }
-            Spacer()
-        }
-        .padding(.top, 6)
     }
 
     // MARK: - Hero
@@ -138,105 +115,12 @@ struct LoopView: View {
         }
     }
 
-    // MARK: - Renewal
-
-    private var renewalCard: some View {
-        @Bindable var store = store
-
-        return VStack(alignment: .leading, spacing: 12) {
-            GlassSectionHeader(title: "自动续签", subtitle: "到期前 36 小时自动刷新描述文件并重签")
-
-            Toggle(isOn: $store.settings.autoRenewEnabled) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("启用自动续签").font(.subheadline.weight(.medium))
-                    Text("后台任务与隧道就绪时自动检查到期记录")
-                        .font(.caption2)
-                        .foregroundStyle(Color.lsSecondaryText)
-                }
-            }
-            .tint(LSTheme.teal)
-
-            Toggle(isOn: $store.settings.renewOnLoopbackConnect) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("隧道就绪立即检查").font(.subheadline.weight(.medium))
-                    Text("检测到外部隧道连通后马上执行一轮到期续签")
-                        .font(.caption2)
-                        .foregroundStyle(Color.lsSecondaryText)
-                }
-            }
-            .tint(LSTheme.teal)
-
-            Divider().opacity(0.4)
-
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("待续签记录").font(.caption).foregroundStyle(Color.lsSecondaryText)
-                    Text("\(store.dueRecords.count) 个")
-                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("上次检查").font(.caption).foregroundStyle(Color.lsSecondaryText)
-                    Text(model.engine.lastRunAt.map { HomeView.timeText($0) } ?? "尚未运行")
-                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
-                }
-            }
-
-            if let progress = model.engine.progress {
-                progressRow(progress)
-            }
-
-            GlassProminentButton(title: "立即检查并续签", systemImage: "arrow.triangle.2.circlepath", tint: LSTheme.indigo, isLoading: model.engine.isRunning) {
-                Task {
-                    await model.engine.runIfNeeded(force: true)
-                    model.scheduler.scheduleNext()
-                }
-            }
-        }
-        .padding(LSTheme.cardPadding)
-        .glassCard(cornerRadius: LSTheme.cornerL)
-    }
-
-    private func progressRow(_ progress: RenewalEngine.Progress) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: progressIcon(progress.phase))
-                .foregroundStyle(progressTint(progress.phase))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(progress.appName.isEmpty ? "续签引擎" : progress.appName)
-                    .font(.footnote.weight(.semibold))
-                Text(progress.detail)
-                    .font(.caption2)
-                    .foregroundStyle(Color.lsSecondaryText)
-            }
-            Spacer()
-        }
-        .padding(10)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-
-    private func progressIcon(_ phase: RenewalEngine.Phase) -> String {
-        switch phase {
-        case .idle: return "pause.circle"
-        case .preparing, .refreshingProfile, .signing, .installing: return "arrow.triangle.2.circlepath"
-        case .finished: return "checkmark.circle.fill"
-        case .failed: return "exclamationmark.triangle.fill"
-        }
-    }
-
-    private func progressTint(_ phase: RenewalEngine.Phase) -> Color {
-        switch phase {
-        case .finished: return LSTheme.mint
-        case .failed: return LSTheme.rose
-        default: return LSTheme.teal
-        }
-    }
-
     // MARK: - Principle
 
     private var principleCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             GlassSectionHeader(title: "工作原理")
-            stepRow(index: 1, title: "外部回环隧道", text: "LocalDevVPN / StosVPN 在本机建立 10.7.0.1 回环，普通上网流量不经过它。回环签不内置隧道，只探测是否可达。")
+            stepRow(index: 1, title: "外部回环隧道", text: "LocalDevVPN / StosVPN 在本机建立 10.7.0.1 回环，普通上网流量不经过它。环签不内置隧道，只探测是否可达。")
             stepRow(index: 2, title: "设备服务访问", text: "App 连接 10.7.0.1:49152，请求到达设备本机的远程配对服务（RSD），完成配对验证后即可安装应用。")
             stepRow(index: 3, title: "免电脑续签", text: "后台任务在到期前通过隧道完成：刷新描述文件 → zsign 重签 → 覆盖安装，全程不需要电脑。隧道未开时只发提醒，不会标记续签失败。")
         }

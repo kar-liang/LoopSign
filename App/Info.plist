@@ -10,7 +10,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh-Hans</string>
 	<key>CFBundleDisplayName</key>
-	<string>回环签</string>
+	<string>环签</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -19,10 +19,13 @@
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>LSHandlerRank</key>
-			<string>Owner</string>
+			<string>Alternate</string>
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>com.loopsign.ipa</string>
+				<string>com.apple.itunes.ipa</string>
+				<string>com.zhosix.sidekite.ipa</string>
+				<string>public.data</string>
 			</array>
 		</dict>
 	</array>
@@ -51,7 +54,7 @@
 		<string>_remotepairing-pairable-host._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>回环签通过外部回环隧道（10.7.0.1）访问本机设备服务，并广播配对服务供系统设置发起本机配对，完成签名安装与自动续签。</string>
+	<string>环签通过外部回环隧道（10.7.0.1）访问本机设备服务，并广播配对服务供系统设置发起本机配对，完成签名安装与自动续签。</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>processing</string>

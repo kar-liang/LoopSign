@@ -27,10 +27,10 @@ public enum LoopbackConstants {
 
     /// anisette v3 远程配给服务（Windows ADI，本机生成独立 identifier 配给）。
     /// 旧 v1 共享身份服务（ani.sidestore.io 的 GET /）已被 Apple 拒绝，不再使用。
-    public static let defaultAnisetteServer = "https://ani.jkcoxson.com"
+    public static let defaultAnisetteServer = "https://mac-ani.jkcoxson.com"
     /// v3 回退服务器（SideStore 的 Windows ADI 节点）。
-    public static let fallbackAnisetteServer = "https://ani.sidestore.io"
-    public static let extraAnisetteServer = "https://win.ani.sidestore.io"
+    public static let fallbackAnisetteServer = "https://new.ani.sidestore.io"
+    public static let extraAnisetteServer = "https://ani3.stikstore.app"
 }
 
 public enum SharedContainer {
@@ -75,3 +75,4 @@ public struct LoopbackStats: Codable, Sendable {
         self.startedAt = startedAt
     }
 }
+

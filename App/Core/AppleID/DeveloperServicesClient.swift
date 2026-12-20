@@ -272,9 +272,19 @@ actor DeveloperServicesClient {
                 ?? (plist["resultString"] as? String)
                 ?? (plist["errorMessage"] as? String)
                 ?? "未知错误"
+            // 会话过期常以 HTTP 200 + resultCode 1100 返回（2026-12-20 实测），
+            // 必须映射为 unauthorized，上层才会静默重登后重试。
+            if Self.isSessionExpired(code: resultCode, message: message) {
+                AppLog.warn("devservices", "会话已过期（\(resultCode)），按登录态失效处理")
+                throw DeveloperServicesError.unauthorized
+            }
             throw AppleAuthError.server(code: resultCode, message: message)
         }
         return plist
+    }
+
+    static func isSessionExpired(code: Int, message: String) -> Bool {
+        code == 1100 || message.lowercased().contains("session has expired")
     }
 
     // MARK: - v1 JSON:API 请求（证书列表）
@@ -319,7 +329,7 @@ actor DeveloperServicesClient {
             "X-Apple-I-TimeZone": TimeZone.current.abbreviation() ?? "GMT"
         ]
         if !headers.localUserID.isEmpty { values["X-Apple-I-MD-LU"] = headers.localUserID }
-        if let clientInfo = headers.clientInfo, !clientInfo.isEmpty { values["X-MMe-Client-Info"] = clientInfo }
+        if let clientInfo = headers.clientInfo, !clientInfo.isEmpty { values["X-MMe-Client-Info"] = AnisetteClientInfo.normalizedForApple(clientInfo) }
         for (key, value) in values where !value.isEmpty {
             request.setValue(value, forHTTPHeaderField: key)
         }
