@@ -71,10 +71,10 @@ actor AnisetteV3Provider {
 
     var isProvisioned: Bool { state.isProvisioned }
 
-    /// 取一份新的 anisette 头。单次最多尝试 2 个服务器（防锁号预算）。
+    /// 取一份新的 anisette 头。单次最多尝试 3 个服务器；取头失败不消耗登录尝试（还没走到 SRP）。
     func headers(sim: String? = nil) async throws -> AnisetteHeaders {
         var lastError: Error?
-        for server in servers.prefix(2) {
+        for server in servers.prefix(3) {
             do {
                 return try await headers(from: server, sim: sim)
             } catch {
@@ -93,7 +93,18 @@ actor AnisetteV3Provider {
         if !state.isProvisioned {
             try await provision(server: server, clientInfo: info)
         }
-        return try await fetchHeaders(server: server, clientInfo: info, sim: sim)
+        do {
+            return try await fetchHeaders(server: server, clientInfo: info, sim: sim)
+        } catch {
+            // 服务器换了 ADI 身份档案后旧 adi_pb 被拒（-45061 reprovision required）：
+            // 清掉旧配给重新配给一次再重试（2026-12-20 jkcoxson 换 Mac 档案实测）。
+            guard Self.needsReprovision(error) else { throw error }
+            AppLog.warn("anisette", "服务器要求重新配给，清除旧 adi_pb 后重试")
+            state.adiPB = nil
+            Self.persist(state)
+            try await provision(server: server, clientInfo: info)
+            return try await fetchHeaders(server: server, clientInfo: info, sim: sim)
+        }
     }
 
     // MARK: - client_info
@@ -259,6 +270,11 @@ actor AnisetteV3Provider {
             try await group.next()
             group.cancelAll()
         }
+    }
+
+    static func needsReprovision(_ error: Error) -> Bool {
+        let text = error.localizedDescription.lowercased()
+        return text.contains("-45061") || text.contains("reprovision") || text.contains("not provisioned")
     }
 
     private func storeProvisioned(adiPB: Data) {

@@ -191,7 +191,7 @@ final class AnisetteVault {
 
     // MARK: - Helpers
 
-    /// 规范化服务器地址：强制 https；旧 v1 默认域名 ani.sidestore.io 自动映射到其 Windows ADI 的 v3 域名。
+    /// 规范化服务器地址：强制 https 并去掉尾部斜杠。
     nonisolated static func normalizedServer(_ raw: String) -> String {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if value.lowercased().hasPrefix("http://") {
@@ -200,9 +200,6 @@ final class AnisetteVault {
             value = "https://" + value
         }
         while value.hasSuffix("/") { value.removeLast() }
-        if let host = URL(string: value)?.host?.lowercased(), host == "ani.sidestore.io" {
-            value = "https://win.ani.sidestore.io"
-        }
         return value
     }
 

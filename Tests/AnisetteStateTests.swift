@@ -55,4 +55,12 @@ final class AnisetteStateTests: XCTestCase {
         XCTAssertFalse(redacted.contains("abc123"))
         XCTAssertTrue(redacted.contains("y***@icloud.com"))
     }
+
+    func testNeedsReprovisionDetection() {
+        XCTAssertTrue(AnisetteV3Provider.needsReprovision(
+            AnisetteV3Error.server("not provisioned for this server (-45061); reprovision required: adi_pb is not modern-profile state")))
+        XCTAssertTrue(AnisetteV3Provider.needsReprovision(AnisetteV3Error.server("Reprovision required")))
+        XCTAssertFalse(AnisetteV3Provider.needsReprovision(AnisetteV3Error.server("client_info HTTP 502")))
+        XCTAssertFalse(AnisetteV3Provider.needsReprovision(AnisetteV3Error.server("get_headers HTTP 500")))
+    }
 }
