@@ -43,6 +43,18 @@ final class AnisetteStateTests: XCTestCase {
         XCTAssertFalse(AnisetteClientInfo(clientInfo: "", userAgent: "").isUsableForRemoteLogin)
     }
 
+    func testClientInfoNormalizedForApple() {
+        // mac-ani.jkcoxson.com 的真实 client_info（2026-12-20 实测）：GSA 对 <macOS;…> 拼写回 503，
+        // 发给 Apple 前必须归一成 <Mac OS X;…>，机型/版本/构建号不动。
+        let macAni = AnisetteClientInfo(clientInfo: "<Mac15,7> <macOS;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>", userAgent: "akd/1.0 CFNetwork/808.1.4")
+        XCTAssertEqual(macAni.normalizedForApple, "<Mac15,7> <Mac OS X;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>")
+        // 已是 Mac OS X 拼写（new.ani.sidestore.io / ani3）原样通过。
+        let sideStore = "<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+        XCTAssertEqual(AnisetteClientInfo.normalizedForApple(sideStore), sideStore)
+        // 非 macOS 的 client-info 不受影响。
+        XCTAssertEqual(AnisetteClientInfo.normalizedForApple("<Windows;10.0> <com.apple.AuthKit/1>"), "<Windows;10.0> <com.apple.AuthKit/1>")
+    }
+
     func testServerNormalization() {
         XCTAssertEqual(AnisetteVault.normalizedServer("ani.sidestore.io"), "https://ani.sidestore.io")
         XCTAssertEqual(AnisetteVault.normalizedServer("http://ani.example.com/"), "https://ani.example.com")

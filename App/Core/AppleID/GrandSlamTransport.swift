@@ -23,6 +23,16 @@ struct AnisetteClientInfo: Codable, Equatable, Sendable {
     /// 主流 v3 服务器（jkcoxson / SideStore）client_info 本身就是 macOS ADI 且在役可用，
     /// 因此不再按类型拒绝，类型只进日志。若 GSA 真拒绝，登录熔断会兜底暂停。
     var isUsableForRemoteLogin: Bool { !clientInfo.isEmpty }
+
+    /// 发给 Apple 的 client-info 拼写归一：GSA 登录服务器对 `<macOS;…>` 拼写直接回 HTTP 503，
+    /// 只认 `<Mac OS X;…>`（AltServer 1.8.5 起即如此处理）。mac-ani.jkcoxson.com 的
+    /// client_info 是 `<Mac15,7> <macOS;27.0;…>`，原样转发会让登录恒 503（2026-12-20 真机日志）。
+    /// 只改 OS 拼写 token，机型/版本/构建号原样保留，与 ADI 身份仍一致。
+    var normalizedForApple: String { Self.normalizedForApple(clientInfo) }
+
+    static func normalizedForApple(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "<macOS;", with: "<Mac OS X;")
+    }
 }
 
 /// GrandSlam 传输层：URL bag 拉取与 plist 请求封装（对齐 isideload 的 GrandSlam 客户端）。
@@ -36,7 +46,7 @@ enum GrandSlamTransport {
     static let appInfo = "com.apple.gs.xcode.auth"
     static let fallbackGsServiceURL = "https://gsa.apple.com/grandslam/GsService2"
     private static let urlBagURL = "https://gsa.apple.com/grandslam/GsService2/lookup"
-    private static let urlBagClientInfo = "<Mac15,7> <macOS;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+    private static let urlBagClientInfo = "<Mac15,7> <Mac OS X;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
 
     private static let bagCache = URLBagCache()
 
@@ -133,7 +143,7 @@ enum GrandSlamTransport {
     static func applyBaseHeaders(to request: inout URLRequest, clientInfo: AnisetteClientInfo) {
         request.setValue("text/x-xml-plist", forHTTPHeaderField: "Content-Type")
         request.setValue("text/x-xml-plist", forHTTPHeaderField: "Accept")
-        request.setValue(clientInfo.clientInfo, forHTTPHeaderField: "X-Mme-Client-Info")
+        request.setValue(clientInfo.normalizedForApple, forHTTPHeaderField: "X-Mme-Client-Info")
         request.setValue(clientInfo.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(xcodeVersion, forHTTPHeaderField: "X-Xcode-Version")
         request.setValue(appInfo, forHTTPHeaderField: "X-Apple-App-Info")

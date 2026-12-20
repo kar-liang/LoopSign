@@ -34,7 +34,7 @@ struct AnisetteHeaders: Codable, Equatable, Sendable {
         }
         request.setValue(deviceUniqueIdentifier, forHTTPHeaderField: "X-Mme-Device-Id")
         if let clientInfo, !clientInfo.isEmpty {
-            request.setValue(clientInfo, forHTTPHeaderField: "X-MMe-Client-Info")
+            request.setValue(AnisetteClientInfo.normalizedForApple(clientInfo), forHTTPHeaderField: "X-MMe-Client-Info")
         }
         if let userAgent, !userAgent.isEmpty {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")

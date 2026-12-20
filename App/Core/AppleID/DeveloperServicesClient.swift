@@ -329,7 +329,7 @@ actor DeveloperServicesClient {
             "X-Apple-I-TimeZone": TimeZone.current.abbreviation() ?? "GMT"
         ]
         if !headers.localUserID.isEmpty { values["X-Apple-I-MD-LU"] = headers.localUserID }
-        if let clientInfo = headers.clientInfo, !clientInfo.isEmpty { values["X-MMe-Client-Info"] = clientInfo }
+        if let clientInfo = headers.clientInfo, !clientInfo.isEmpty { values["X-MMe-Client-Info"] = AnisetteClientInfo.normalizedForApple(clientInfo) }
         for (key, value) in values where !value.isEmpty {
             request.setValue(value, forHTTPHeaderField: key)
         }
