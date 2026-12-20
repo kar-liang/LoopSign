@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 @testable import LoopSign
 
 /// 详情签名设置：Bundle ID 改写（含扩展前缀）、应用名、文件访问、
