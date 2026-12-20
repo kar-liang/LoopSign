@@ -66,7 +66,7 @@ enum IPAModifier {
         guard settings.hasEdits else {
             return Result(url: ipaURL, metadata: original, isTemporary: false)
         }
-        let iconVariants = iconPNG.flatMap { iconVariants(from: $0) } ?? [:]
+        let iconFileVariants: [String: Data] = iconPNG.map { Self.iconVariants(from: $0) } ?? [:]
         let newBundleID = settings.effectiveBundleID(original: original.bundleID)
         let reader = try ZipArchiveReader(url: ipaURL)
         var entries: [ZipArchiveWriter.Entry] = []
@@ -81,18 +81,18 @@ enum IPAModifier {
                                        oldBundleID: original.bundleID,
                                        newBundleID: newBundleID,
                                        settings: settings,
-                                       replaceIcon: !iconVariants.isEmpty)
+                                       replaceIcon: !iconFileVariants.isEmpty)
             }
             // 只替换主 App 根目录的图标文件，不动扩展/Watch 里同名文件
             let relative = entry.name.dropFirst(original.mainAppPath.count + 1)
             if entry.name.hasPrefix(original.mainAppPath + "/"), !relative.contains("/"),
-               let iconData = iconVariants[String(relative)] {
+               let iconData = iconFileVariants[String(relative)] {
                 data = iconData
                 writtenIcons.insert(String(relative))
             }
             entries.append(ZipArchiveWriter.Entry(name: entry.name, data: data))
         }
-        for (name, iconData) in iconVariants where !writtenIcons.contains(name) {
+        for (name, iconData) in iconFileVariants where !writtenIcons.contains(name) {
             entries.append(ZipArchiveWriter.Entry(name: "\(original.mainAppPath)/\(name)", data: iconData))
         }
         let output = FileManager.default.temporaryDirectory
