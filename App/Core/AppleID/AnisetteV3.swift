@@ -249,7 +249,11 @@ actor AnisetteV3Provider {
                             extraHeaders: provisioningHeaders)
                         guard let ptm = response["ptm"] as? String,
                               let tk = response["tk"] as? String else {
-                            throw AnisetteV3Error.provisioning("midFinishProvisioning 响应缺少 ptm/tk")
+                            // 把苹果的实际返回带进日志：自建服务器配给失败时能定位是 cpim 被拒还是格式问题
+                            let keys = response.keys.sorted().joined(separator: ",")
+                            let err = (response["error"] as? String) ?? (response["errorMessage"] as? String) ?? ""
+                            AppLog.warn("anisette", "midFinishProvisioning 无 ptm/tk，响应键：\(keys) \(err)")
+                            throw AnisetteV3Error.provisioning("midFinishProvisioning 响应缺少 ptm/tk（键：\(keys)）")
                         }
                         try await Self.sendJSON(task, ["ptm": ptm, "tk": tk])
                     case "ProvisioningSuccess":
