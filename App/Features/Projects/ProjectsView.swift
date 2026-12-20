@@ -160,7 +160,10 @@ struct ProjectsView: View {
         .disabled(selectedIDs.isEmpty)
         .padding(.horizontal, LSTheme.pagePadding)
         .padding(.vertical, 10)
-        .background(.ultraThinMaterial)
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .overlay(alignment: .top) {
+            Rectangle().fill(Color(uiColor: .separator).opacity(0.35)).frame(height: 0.5)
+        }
     }
 
     private var reorderBar: some View {
