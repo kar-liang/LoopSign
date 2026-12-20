@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 /// 项目详情：应用信息、签名就绪状态、上次签名记录，底部固定「签名并安装」。
@@ -17,6 +18,8 @@ struct ProjectDetailView: View {
     @State private var showReplaceConfirm = false
     @State private var settings = ProjectSignSettings()
     @State private var settingsLoaded = false
+    @State private var iconPickerItem: PhotosPickerItem?
+    @State private var customIconImage: UIImage?
 
     private var signedRecord: SignedAppRecord? {
         store.records.first { $0.originalIPAPath == project.fileURL.path }
@@ -79,6 +82,7 @@ struct ProjectDetailView: View {
         }
         .scrollIndicators(.hidden)
         .navigationTitle(project.appName)
+        .toolbar(.hidden, for: .tabBar)
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
@@ -188,6 +192,8 @@ struct ProjectDetailView: View {
                            subtitle: "修复类型声明冲突，让文件导入/打开正常",
                            isOn: $settings.fixFileImport)
 
+            customIconRow
+
             Divider().opacity(0.4)
 
             VStack(alignment: .leading, spacing: 6) {
@@ -258,6 +264,74 @@ struct ProjectDetailView: View {
                     .foregroundStyle(Color.lsSecondaryText)
             }
         }
+    }
+
+    private var customIconRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("自定义图标").font(.subheadline.weight(.medium))
+            HStack(spacing: 12) {
+                Group {
+                    if let customIconImage {
+                        Image(uiImage: customIconImage)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        ProjectIconView(iconURL: project.iconURL, appName: project.title, size: 48)
+                    }
+                }
+                .frame(width: 48, height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                VStack(alignment: .leading, spacing: 4) {
+                    PhotosPicker(selection: $iconPickerItem, matching: .images) {
+                        Text(settings.customIconFileName.isEmpty ? "选择图标" : "更换图标")
+                            .font(.subheadline)
+                    }
+                    if !settings.customIconFileName.isEmpty {
+                        Button("恢复原图标") {
+                            model.projectStore.removeCustomIcon(fileName: settings.customIconFileName)
+                            settings.customIconFileName = ""
+                            customIconImage = nil
+                        }
+                        .font(.caption)
+                        .foregroundStyle(Color.lsSecondaryText)
+                    }
+                }
+                Spacer()
+            }
+            Text("签名时替换应用图标，续签沿用。")
+                .font(.caption2)
+                .foregroundStyle(Color.lsSecondaryText)
+        }
+        .onChange(of: iconPickerItem) { _, item in
+            Task { await loadPickedIcon(item) }
+        }
+        .task {
+            if !settings.customIconFileName.isEmpty {
+                customIconImage = UIImage(contentsOfFile: model.projectStore.customIconURL(fileName: settings.customIconFileName).path)
+            }
+        }
+    }
+
+    private func loadPickedIcon(_ item: PhotosPickerItem?) async {
+        guard let item, let data = try? await item.loadTransferable(type: Data.self),
+              let image = UIImage(data: data) else { return }
+        // 中心裁方并归一化为 1024 PNG。必须用 UIImage.draw（ honoring EXIF 方向），
+        // 直接裁 cgImage 像素会让竖拍照片转 90°。
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1024, height: 1024), format: format)
+        let rendered = renderer.image { _ in
+            let side = min(image.size.width, image.size.height)
+            let scale = 1024 / side
+            let drawSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            let origin = CGPoint(x: (1024 - drawSize.width) / 2, y: (1024 - drawSize.height) / 2)
+            image.draw(in: CGRect(origin: origin, size: drawSize))
+        }
+        guard let png = rendered.pngData(),
+              let fileName = model.projectStore.saveCustomIcon(id: project.id, pngData: png) else { return }
+        settings.customIconFileName = fileName
+        customIconImage = rendered
     }
 
     private func settingsToggle(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {

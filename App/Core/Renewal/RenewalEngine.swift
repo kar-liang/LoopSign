@@ -108,6 +108,14 @@ final class RenewalEngine {
         progress = Progress(recordID: nil, appName: "", phase: .finished, detail: "本轮续签完成")
     }
 
+    /// 系统取消类错误判定（纯逻辑，供单测）：任务取消与 URL 取消都算。
+    /// 后台续签被系统收回时间时抛的就是这两类，不应记为续签失败。
+    nonisolated static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        return false
+    }
+
     /// 蜂窝跳过事件去重：最近一条事件已是同文案且在 6 小时内则不再写。
     nonisolated static func shouldAppendCellularSkipEvent(lastEvent: RenewalEvent?, now: Date) -> Bool {
         guard let lastEvent, lastEvent.message == cellularSkipMessage else { return true }
@@ -164,7 +172,7 @@ final class RenewalEngine {
             let inputURL = try originalURL(for: updated)
             try await ensureTransportReady(appleID: updated.appleID)
             let liveSettings = projectSettingsProvider?(updated.originalIPAPath) ?? updated.signSettings ?? ProjectSignSettings()
-            let modified = try IPAModifier.apply(settings: liveSettings, to: inputURL)
+            let modified = try IPAModifier.apply(settings: liveSettings, iconPNG: Self.customIconData(settings: liveSettings), to: inputURL)
             defer { if modified.isTemporary { try? FileManager.default.removeItem(at: modified.url) } }
             // 项目的签名设置改过 Bundle ID 时，改包后的 ID 与本记录不一致：
             // 继续按旧 ID 申请描述文件只会签出装不上的包（或把旧副本装回来）。
@@ -192,11 +200,32 @@ final class RenewalEngine {
                               success: true)
             progress = Progress(recordID: record.id, appName: record.name, phase: .finished, detail: "续签成功")
         } catch {
+            if Self.isCancellation(error) {
+                // 后台任务被系统收回时间（BGAppRefresh 预算约 30 秒，装包常超）：
+                // 不是续签本身失败，不打失败标记、不写失败事件，等 BGProcessing
+                // 或下一轮补续。否则最近动态会出现假失败，到期提醒还会引用它。
+                AppLog.warn("renewal", "续签被系统取消（后台时间不足），本轮不计失败：\(updated.name)")
+                progress = Progress(recordID: record.id, appName: record.name, phase: .finished, detail: "后台时间不足，本轮未完成，稍后自动补续")
+                return
+            }
             updated.lastRenewalError = error.localizedDescription
             store.upsert(updated)
             store.appendEvent(appName: updated.name, message: "续签失败：\(error.localizedDescription)", success: false)
             progress = Progress(recordID: record.id, appName: record.name, phase: .failed(error.localizedDescription), detail: error.localizedDescription)
         }
+    }
+
+    private static func customIconData(settings: ProjectSignSettings) -> Data? {
+        guard !settings.customIconFileName.isEmpty else { return nil }
+        let url = SharedContainer.rootURL
+            .appendingPathComponent("Projects/Icons", isDirectory: true)
+            .appendingPathComponent(settings.customIconFileName)
+        guard let data = try? Data(contentsOf: url) else {
+            // 图标文件丢了（项目被删等）：续签不能因此失败，退回原图标但留日志
+            AppLog.error("sign", "自定义图标文件缺失（\(settings.customIconFileName)），本次用原包图标")
+            return nil
+        }
+        return data
     }
 
     // MARK: - 首次 ID 签
@@ -207,7 +236,11 @@ final class RenewalEngine {
         isRunning = true
         defer { isRunning = false; lastRunAt = Date() }
 
-        let modified = try IPAModifier.apply(settings: settings, to: ipaURL)
+        let iconData = Self.customIconData(settings: settings)
+        if !settings.customIconFileName.isEmpty, iconData == nil {
+            throw SigningError.invalidInput("自定义图标文件已丢失，请在详情页重新选择图标。")
+        }
+        let modified = try IPAModifier.apply(settings: settings, iconPNG: iconData, to: ipaURL)
         defer { if modified.isTemporary { try? FileManager.default.removeItem(at: modified.url) } }
         let metadata = modified.metadata
         progress = Progress(recordID: nil, appName: metadata.appName, phase: .preparing, detail: "检查签名环境")

@@ -206,6 +206,27 @@ final class ProjectStore {
         }
     }
 
+    /// 保存项目自定义图标（1024 PNG 已由调用方归一化），返回文件名。
+    func saveCustomIcon(id: UUID, pngData: Data) -> String? {
+        try? FileManager.default.createDirectory(at: iconsDirectory, withIntermediateDirectories: true)
+        let fileName = "custom-\(id.uuidString).png"
+        do {
+            try pngData.write(to: iconsDirectory.appendingPathComponent(fileName), options: [.atomic])
+            return fileName
+        } catch {
+            AppLog.error("project", "自定义图标保存失败：\(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    func customIconURL(fileName: String) -> URL {
+        iconsDirectory.appendingPathComponent(fileName)
+    }
+
+    func removeCustomIcon(fileName: String) {
+        try? FileManager.default.removeItem(at: customIconURL(fileName: fileName))
+    }
+
     func updateSettings(id: UUID, _ settings: ProjectSignSettings) {
         guard let index = projects.firstIndex(where: { $0.id == id }) else { return }
         projects[index].signSettings = settings
@@ -231,6 +252,9 @@ final class ProjectStore {
         for project in projects {
             try? FileManager.default.removeItem(at: project.fileURL)
             if let icon = project.iconURL { try? FileManager.default.removeItem(at: icon) }
+            if let custom = project.signSettings?.customIconFileName, !custom.isEmpty {
+                removeCustomIcon(fileName: custom)
+            }
         }
         projects.removeAll()
         persist()
@@ -240,6 +264,9 @@ final class ProjectStore {
     func delete(_ project: ProjectRecord) {
         try? FileManager.default.removeItem(at: project.fileURL)
         if let iconURL = project.iconURL { try? FileManager.default.removeItem(at: iconURL) }
+        if let custom = project.signSettings?.customIconFileName, !custom.isEmpty {
+            removeCustomIcon(fileName: custom)
+        }
         projects.removeAll { $0.id == project.id }
         persist()
         AppLog.info("import", "项目已删除：\(project.appName)")

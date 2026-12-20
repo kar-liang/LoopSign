@@ -214,6 +214,7 @@ struct SignedAppDetailView: View {
         }
         .scrollIndicators(.hidden)
         .navigationTitle(record?.name ?? "应用")
+        .toolbar(.hidden, for: .tabBar)
         .navigationBarTitleDisplayMode(.inline)
         .alert("删除签名记录？", isPresented: $showDeleteConfirm) {
             Button("删除", role: .destructive) {
