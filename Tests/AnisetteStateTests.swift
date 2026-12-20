@@ -77,4 +77,12 @@ final class AnisetteStateTests: XCTestCase {
         XCTAssertNil(legacyState.provisionedServer)
         XCTAssertTrue(legacyState.isProvisioned)
     }
+
+    func testSessionExpiredDetection() {
+        XCTAssertTrue(DeveloperServicesClient.isSessionExpired(code: 1100, message: "Your session has expired. Please log in."))
+        XCTAssertTrue(DeveloperServicesClient.isSessionExpired(code: 1100, message: ""))
+        XCTAssertTrue(DeveloperServicesClient.isSessionExpired(code: 0, message: "Your session has expired"))
+        XCTAssertFalse(DeveloperServicesClient.isSessionExpired(code: 7460, message: "certificate exists"))
+        XCTAssertFalse(DeveloperServicesClient.isSessionExpired(code: 35, message: "invalid team"))
+    }
 }
