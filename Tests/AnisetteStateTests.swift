@@ -44,7 +44,7 @@ final class AnisetteStateTests: XCTestCase {
     }
 
     func testServerNormalization() {
-        XCTAssertEqual(AnisetteVault.normalizedServer("ani.sidestore.io"), "https://win.ani.sidestore.io")
+        XCTAssertEqual(AnisetteVault.normalizedServer("ani.sidestore.io"), "https://ani.sidestore.io")
         XCTAssertEqual(AnisetteVault.normalizedServer("http://ani.example.com/"), "https://ani.example.com")
         XCTAssertEqual(AnisetteVault.normalizedServer("https://ani.jkcoxson.com"), "https://ani.jkcoxson.com")
     }
