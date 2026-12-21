@@ -195,8 +195,10 @@ struct ProjectsView: View {
                     Image(systemName: selectedIDs.contains(project.id) ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
                         .foregroundStyle(selectedIDs.contains(project.id) ? LSTheme.teal : Color.lsSecondaryText)
+                        .frame(width: 44)
                     projectCard(project)
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         } else if reorderMode {
@@ -207,11 +209,15 @@ struct ProjectsView: View {
                         projectStore.move(id: project.id, offset: -1)
                     } label: {
                         Image(systemName: "chevron.up.circle.fill").font(.title2)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     Button {
                         projectStore.move(id: project.id, offset: 1)
                     } label: {
                         Image(systemName: "chevron.down.circle.fill").font(.title2)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                 }
                 .foregroundStyle(LSTheme.teal)
@@ -339,6 +345,8 @@ struct ProjectsView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(Color.lsSecondaryText)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("关闭提示")

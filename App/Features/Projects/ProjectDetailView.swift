@@ -270,22 +270,25 @@ struct ProjectDetailView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("自定义图标").font(.subheadline.weight(.medium))
             HStack(spacing: 12) {
-                Group {
-                    if let customIconImage {
-                        Image(uiImage: customIconImage)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        ProjectIconView(iconURL: project.iconURL, appName: project.title, size: 48)
-                    }
-                }
-                .frame(width: 48, height: 48)
-                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                VStack(alignment: .leading, spacing: 4) {
-                    PhotosPicker(selection: $iconPickerItem, matching: .images) {
+                PhotosPicker(selection: $iconPickerItem, matching: .images) {
+                    HStack(spacing: 12) {
+                        Group {
+                            if let customIconImage {
+                                Image(uiImage: customIconImage)
+                                    .resizable()
+                                    .scaledToFill()
+                            } else {
+                                ProjectIconView(iconURL: project.iconURL, appName: project.title, size: 48)
+                            }
+                        }
+                        .frame(width: 48, height: 48)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                         Text(settings.customIconFileName.isEmpty ? "选择图标" : "更换图标")
                             .font(.subheadline)
                     }
+                    .contentShape(Rectangle())
+                }
+                VStack(alignment: .leading, spacing: 4) {
                     if !settings.customIconFileName.isEmpty {
                         Button("恢复原图标") {
                             model.projectStore.removeCustomIcon(fileName: settings.customIconFileName)
