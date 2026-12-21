@@ -12,7 +12,13 @@ struct GlassCardModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(
-                (tint?.opacity(0.10) ?? Color(uiColor: .secondarySystemGroupedBackground)),
+                Color(uiColor: .secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            // 调用方传入的 tint 已带透明度（如 teal.opacity(0.14)），直接叠加，
+            // 不要再 opacity 一次，否则双重透明会把着色洗到几乎不可见。
+            .overlay(
+                (tint ?? Color.clear),
                 in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             )
             .overlay(

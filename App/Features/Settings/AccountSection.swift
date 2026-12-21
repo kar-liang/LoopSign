@@ -76,6 +76,8 @@ struct AccountSection: View {
                         pendingRemove = entry.appleID
                     } label: {
                         Image(systemName: "trash")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .font(.subheadline)
                 }
