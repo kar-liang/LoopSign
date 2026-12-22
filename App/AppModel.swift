@@ -45,21 +45,24 @@ final class AppModel {
             self?.projectStore.projects.first { $0.fileURL.path == path }?.signSettings
         }
 
+        // 内置 WireGuard 应答器随 App 启动即占住 51820（被占则重试接管）。
+        vpn.ensureResponderRunning()
         scheduler.register()
         scheduler.scheduleNext()
         AppLog.info("app", "环签启动")
     }
 
-    /// 首帧之后调用：探测外部隧道、加载团队列表。
+    /// 首帧之后调用：确保应答器在跑、探测隧道、加载团队列表。
     func bootstrap() async {
+        vpn.ensureResponderRunning()
         await vpn.refresh()
         await account.loadTeams()
         await renewIfTunnelReady()
     }
 
-    /// 回到前台时调用：外部隧道若已连上，立即补一轮到期续签。
+    /// 回到前台时调用：重绑应答器端口确认在手，隧道若已连上立即补一轮到期续签。
     func handleForeground() async {
-        await vpn.refresh()
+        await vpn.refresh(forceRebindResponder: true)
         await renewIfTunnelReady()
         await folderLibrary.refresh()
     }

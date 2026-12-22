@@ -8,6 +8,13 @@ import UserNotifications
 /// 只在配对进行期间运行。配对码生成时若 App 不在前台，用限时通知把码送到用户眼前。
 @MainActor
 final class PairingKeepAlive {
+    /// 续签窗口复用同一套静音保活时不重复请求通知授权、不清配对通知。
+    private let managesPairingNotifications: Bool
+
+    init(managesPairingNotifications: Bool = true) {
+        self.managesPairingNotifications = managesPairingNotifications
+    }
+
     private var player: AVAudioPlayer?
     private var background = UIBackgroundTaskIdentifier.invalid
     private var running = false
@@ -15,7 +22,9 @@ final class PairingKeepAlive {
     func start() {
         guard !running else { return }
         running = true
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        if managesPairingNotifications {
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
         beginBackgroundTask()
         do {
             let session = AVAudioSession.sharedInstance()
@@ -46,7 +55,9 @@ final class PairingKeepAlive {
         try? session.setCategory(.ambient)
         try? session.setActive(false, options: [.notifyOthersOnDeactivation])
         endBackgroundTask()
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["loopsign-pairing-pin"])
+        if managesPairingNotifications {
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["loopsign-pairing-pin"])
+        }
     }
 
     /// 配对码生成时调用：App 在后台则发限时通知，用户在设置里就能看到码。

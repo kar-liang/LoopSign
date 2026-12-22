@@ -4,13 +4,19 @@ import Foundation
 public enum LoopbackConstants {
     public static let appGroupID = "group.com.loopsign.app"
 
-    /// 回环虚拟网关：由外部 VPN（LocalDevVPN / StosVPN）提供，App 连接 10.7.0.1:<port>
-    /// 即可到达设备本机服务（源地址为 utun 地址，remoted / lockdownd 会按远端连接接受）。
-    /// LoopSign 不内置隧道扩展，只探测该地址是否可达。
+    /// 回环虚拟网关：官方 WireGuard 用 Loopback.conf 建隧道、环签内置应答器
+    /// 在 127.0.0.1:51820 反射数据包（外部 LocalDevVPN / StosVPN 亦可）。
+    /// App 连接 10.7.0.1:<port> 即可到达设备本机服务（源地址为 utun 地址，
+    /// remoted / lockdownd 会按远端连接接受）。
     public static let gateway = "10.7.0.1"
     public static let subnet = "10.7.0.0"
     public static let netmask = "255.255.255.0"
     public static let mtu = 1500
+
+    /// 内置 WireGuard 应答器 UDP 监听端口（只绑 127.0.0.1）。
+    public static let wireGuardPort: UInt16 = 51820
+    /// WireGuard App 侧接口地址（写进 Loopback.conf）。
+    public static let wireGuardInterfaceAddress = "10.7.0.10/24"
 
     /// iOS 17+ 远程配对服务（RSD）监听端口。
     public static let rsdPort: UInt16 = 49152

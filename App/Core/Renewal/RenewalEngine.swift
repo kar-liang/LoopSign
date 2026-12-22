@@ -36,6 +36,8 @@ final class RenewalEngine {
     private let vpn: LoopbackVPNManager
     private let pairing: PairingStore
     let identities = SigningIdentityService()
+    /// 只在续签窗口启用的静音音频保活（复用配对保活实现，不常驻）。
+    private let renewalKeepAlive = PairingKeepAlive(managesPairingNotifications: false)
     private let signer: IPASigning = ZSignSigner()
     private let installer: IdeviceInstaller
 
@@ -79,6 +81,10 @@ final class RenewalEngine {
         }
 
         isRunning = true
+        // 续签窗口保活：锁屏后台时靠静音音频 + 后台任务撑住进程，
+        // 让内置应答器持续应答 WireGuard 握手与反射；窗口结束即停。
+        renewalKeepAlive.start()
+        defer { renewalKeepAlive.stop() }
         // 逐条续签会按记录账号激活会话，整批结束后恢复续签前的当前账号，
         // 不让后台续签把用户正在用的账号悄悄切走；defer 保证抛错/提前返回也恢复。
         let originalAccount = account.account
@@ -96,7 +102,7 @@ final class RenewalEngine {
         do {
             try await ensureTunnelReady()
         } catch {
-            AppLog.warn("renewal", "外部隧道未就绪，本轮续签跳过（\(due.count) 个到期）")
+            AppLog.warn("renewal", "回环隧道未就绪，本轮续签跳过（\(due.count) 个到期）")
             progress = Progress(recordID: nil, appName: "", phase: .failed(error.localizedDescription), detail: error.localizedDescription)
             return
         }
@@ -122,14 +128,16 @@ final class RenewalEngine {
         return now.timeIntervalSince(lastEvent.date) >= 6 * 3600
     }
 
-    /// 只查外部回环隧道是否可达（不含账号/配对检查）。
+    /// 确保内置应答器重绑端口在跑，再查回环隧道是否可达（不含账号/配对检查）。
+    /// BGTask 唤醒时旧 socket 可能已被系统回收，必须 forceRebind；
+    /// 未知 session 的传输包会触发应答器主动握手，不用等 WireGuard 自己重握。
     private func ensureTunnelReady() async throws {
-        await vpn.refresh()
+        await vpn.refresh(forceRebindResponder: true)
         guard vpn.status == .connected else { throw InstallError.loopbackNotConnected }
     }
 
-    /// 确保外部回环隧道可达、Apple ID 已登录、配对文件就绪。
-    /// 隧道由 LocalDevVPN / StosVPN 提供，本 App 只探测，不代管开关。
+    /// 确保回环隧道可达、Apple ID 已登录、配对文件就绪。
+    /// 隧道由官方 WireGuard + 内置应答器提供（LocalDevVPN 等外部隧道亦可）。
     func ensureTransportReady(appleID: String = "") async throws {
         try await ensureTunnelReady()
 

@@ -58,7 +58,7 @@ struct ProjectDetailView: View {
 
     private var readinessHint: String {
         if !account.isAuthenticated { return "请先在「设置」登录 Apple ID。" }
-        if vpn.status != .connected { return "请先连接 LocalDevVPN（或 StosVPN），再到「设置」检测隧道。" }
+        if vpn.status != .connected { return "请先打开 WireGuard 的 Loopback 隧道（或连接 LocalDevVPN），再到「设置」检测隧道。" }
         if !pairing.hasPairing { return "请先在「设置」完成本机配对。" }
         return ""
     }
