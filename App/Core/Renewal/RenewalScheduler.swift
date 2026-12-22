@@ -4,7 +4,8 @@ import UserNotifications
 
 /// 后台调度：注册 BGProcessing / BGAppRefresh 任务，按最近到期时间安排下一次唤醒，
 /// 并在剩余不足 24 小时时发本地提醒（同一应用 12 小时内只提醒一次）。
-/// 续签需要外部回环隧道（LocalDevVPN / StosVPN）：隧道未就绪时只提醒，不标记续签失败。
+/// 续签需要回环隧道（WireGuard + 内置应答器，或 LocalDevVPN 等外部隧道）：
+/// 隧道未就绪时只提醒，不标记续签失败。
 @MainActor
 final class RenewalScheduler {
     private let store: AppStore
@@ -100,7 +101,7 @@ final class RenewalScheduler {
             if let error = record.lastRenewalError {
                 body += "上次续签失败：\(error)"
             } else {
-                body += "连接 LocalDevVPN 并打开环签即可自动续签。"
+                body += "打开 WireGuard 的 Loopback 隧道并打开环签即可自动续签（或连接 LocalDevVPN）。"
             }
             content.body = body
             content.sound = .default

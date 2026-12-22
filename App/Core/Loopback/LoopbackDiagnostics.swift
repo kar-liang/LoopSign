@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 
@@ -31,6 +32,32 @@ struct LoopbackProbeResult: Equatable {
 
 /// 本地回环诊断：探测 `10.7.0.1:<port>` 是否能穿过隧道到达设备本机服务。
 enum LoopbackDiagnostics {
+
+    /// 系统接口里是否存在 10.7.0.0/24 的 utun 地址（WireGuard Loopback
+    /// 接口是 10.7.0.10，外部隧道同网段）。这是快速状态信号，
+    /// 最终就绪仍以 TCP 探测为准（接口在不等于对端服务可达）。
+    static func loopbackInterfaceAddress() -> String? {
+        var interfaces: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&interfaces) == 0, let first = interfaces else { return nil }
+        defer { freeifaddrs(interfaces) }
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = cursor {
+            defer { cursor = current.pointee.ifa_next }
+            guard let address = current.pointee.ifa_addr,
+                  address.pointee.sa_family == sa_family_t(AF_INET) else { continue }
+            let ipv4 = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+            let hostOrder = UInt32(bigEndian: ipv4.sin_addr.s_addr)
+            guard isLoopbackTunnelAddress(hostOrderAddress: hostOrder) else { continue }
+            return [24, 16, 8, 0].map { String(UInt8(truncatingIfNeeded: hostOrder >> $0)) }
+                .joined(separator: ".")
+        }
+        return nil
+    }
+
+    /// 10.7.0.0/24 判定（入参主机字节序）。供单测。
+    static func isLoopbackTunnelAddress(hostOrderAddress: UInt32) -> Bool {
+        hostOrderAddress >> 8 == 0x0A07_00
+    }
 
     static func probe(host: String = LoopbackConstants.gateway,
                       port: UInt16 = LoopbackConstants.rsdPort,

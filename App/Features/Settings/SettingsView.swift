@@ -370,7 +370,7 @@ struct SettingsView: View {
 
             Text(vpn.status == .connected
                  ? "外部隧道就绪。可以开始本机配对或配对验证。"
-                 : "先打开 LocalDevVPN 等外部隧道，隧道就绪后再自检。")
+                 : "先打开 WireGuard 的 Loopback 隧道（或 LocalDevVPN 等外部隧道），隧道就绪后再自检。")
                 .font(.caption)
                 .foregroundStyle(Color.lsSecondaryText)
 
@@ -548,9 +548,10 @@ struct SettingsView: View {
             infoRow("回环网段", "\(LoopbackConstants.subnet)/24 → \(LoopbackConstants.gateway)")
             infoRow("RSD 端口", "\(LoopbackConstants.rsdPort)")
             infoRow("App Group", LoopbackConstants.appGroupID)
-            infoRow("外部隧道", vpn.status == .connected ? "就绪" : "未就绪（LocalDevVPN / StosVPN）")
+            infoRow("回环隧道", vpn.status == .connected ? "就绪" : "未就绪（WireGuard Loopback / LocalDevVPN）")
+            infoRow("内置应答器", vpn.responder.state.summary)
 
-            Text("提示：环签不内置 VPN。续签与安装前请先连接 LocalDevVPN（或 StosVPN），环签会通过 10.7.0.1 访问设备服务；隧道未开时只发提醒，不会标记续签失败。")
+            Text("提示：环签内置 WireGuard 应答器。续签与安装前请打开官方 WireGuard 的 Loopback 隧道（或连接 LocalDevVPN 备选），环签会通过 10.7.0.1 访问设备服务；隧道未开时只发提醒，不会标记续签失败。")
                 .font(.caption2)
                 .foregroundStyle(Color.lsSecondaryText)
                 .fixedSize(horizontal: false, vertical: true)

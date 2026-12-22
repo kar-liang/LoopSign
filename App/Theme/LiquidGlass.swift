@@ -17,14 +17,17 @@ struct GlassCardModifier: ViewModifier {
             )
             // 调用方传入的 tint 已带透明度（如 teal.opacity(0.14)），直接叠加，
             // 不要再 opacity 一次，否则双重透明会把着色洗到几乎不可见。
-            .overlay(
-                (tint ?? Color.clear),
-                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            )
-            .overlay(
+            .overlay {
+                // tint 只是着色层，绝不能挡住卡片内按钮的点击。
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(tint ?? Color.clear)
+                    .allowsHitTesting(false)
+            }
+            .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(Color(uiColor: .separator).opacity(0.35), lineWidth: 0.5)
-            )
+                    .allowsHitTesting(false)
+            }
     }
 }
 
