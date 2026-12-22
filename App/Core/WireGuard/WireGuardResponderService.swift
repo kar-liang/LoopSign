@@ -63,6 +63,10 @@ final class WireGuardResponderService {
     func ensureRunning(forceRebind: Bool = false) {
         if snapshot.state == .stopped {
             snapshot.state = .starting
+        } else if case .failed = snapshot.state {
+            // 失败后重试已在队列里排着；标记 starting 让 waitUntilSettled
+            // 等这次重试落定，而不是立刻拿旧失败状态去探测。
+            snapshot.state = .starting
         }
         engine.ensureRunning(forceRebind: forceRebind)
     }
