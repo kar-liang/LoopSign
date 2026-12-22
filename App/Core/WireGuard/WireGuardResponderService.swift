@@ -230,7 +230,7 @@ private final class SocketEngine: @unchecked Sendable {
 
     private func closeSocketLocked() {
         if let readSource {
-            readSource.setEventHandler(nil)
+            readSource.setEventHandler(handler: nil)
             readSource.cancel()
             self.readSource = nil
         }

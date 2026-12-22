@@ -2,7 +2,6 @@ import Darwin
 import XCTest
 @testable import LoopSign
 
-@MainActor
 final class WireGuardResponderServiceTests: XCTestCase {
 
     func testLoopbackValidationAndRetryDelay() {
@@ -39,6 +38,7 @@ final class WireGuardResponderServiceTests: XCTestCase {
     }
 
     /// 真实 UDP 往返：服务层监听 → 扮演 WireGuard App 发 initiation → 收到 response。
+    @MainActor
     func testUDPHandshakeRoundtrip() async throws {
         let port = try freeUDPPort()
         let service = WireGuardResponderService(port: port)
@@ -56,12 +56,16 @@ final class WireGuardResponderServiceTests: XCTestCase {
         XCTAssertEqual(response.count, 92)
         XCTAssertEqual(response.first, 2)
 
-        // 统计经队列回调回主线程，稍等一拍再断言。
-        try await Task.sleep(nanoseconds: 200_000_000)
+        // 统计经 socket 队列回调回主线程，轮询等它落定（CI 负载高时固定 sleep 不够）。
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline, service.snapshot.handshakeCount != 1 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
         XCTAssertEqual(service.snapshot.handshakeCount, 1)
     }
 
     /// 端口被占时进入 portHeldByOther，对方释放后 700ms 重试节奏内接管。
+    @MainActor
     func testPortTakeoverAfterOccupierReleases() async throws {
         let port = try freeUDPPort()
         let occupier = try bindUDPSocket(port: port)
@@ -81,6 +85,7 @@ final class WireGuardResponderServiceTests: XCTestCase {
         XCTAssertEqual(state, .listening)
     }
 
+    @MainActor
     func testStopReleasesPort() async throws {
         let port = try freeUDPPort()
         let service = WireGuardResponderService(port: port)
