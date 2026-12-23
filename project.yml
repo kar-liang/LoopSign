@@ -31,6 +31,7 @@ targets:
     dependencies:
       - target: LoopSignLoopback
         embed: true
+      - sdk: NetworkExtension.framework
       - framework: Vendor/ZSign.xcframework
         embed: false
       - framework: Vendor/OpenSSL.xcframework

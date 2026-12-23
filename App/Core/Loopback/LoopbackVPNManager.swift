@@ -223,13 +223,21 @@ final class LoopbackVPNManager {
     func fetchStats() async {
         await loadManager()
         guard builtInActive,
-              let session = manager?.connection as? NETunnelProviderSession,
-              let data = try? await session.sendProviderMessage(Data("stats".utf8)),
-              let decoded = try? JSONDecoder().decode(LoopbackStats.self, from: data)
+              let session = manager?.connection as? NETunnelProviderSession
         else {
             stats = nil
             return
         }
-        stats = decoded
+        // sendProviderMessage 是同步 throws + 回调，没有 async 版本，手动桥接。
+        let data: Data? = await withCheckedContinuation { continuation in
+            do {
+                try session.sendProviderMessage(Data("stats".utf8)) { response in
+                    continuation.resume(returning: response)
+                }
+            } catch {
+                continuation.resume(returning: nil)
+            }
+        }
+        stats = data.flatMap { try? JSONDecoder().decode(LoopbackStats.self, from: $0) }
     }
 }
