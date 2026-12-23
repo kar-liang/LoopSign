@@ -138,6 +138,20 @@ final class AnisetteVault {
         }
     }
 
+    /// 手动清除配给状态（设置页入口，用户确认后调用）：删钥匙串 v3-state、
+    /// 失效缓存 provider 与头缓存，下次登录用新 identifier 重新配给。
+    /// 不自动触发、不改默认行为；日志只记旧 identifier 指纹。
+    func clearProvisioningState() {
+        let fingerprint = AnisetteV3Provider.clearPersistedState()
+        provider = nil
+        providerServers = []
+        latest = nil
+        isProvisioned = false
+        lastError = nil
+        try? FileManager.default.removeItem(at: fileURL)
+        AppLog.info("anisette", "已清除配给状态（旧 identifier 指纹 \(fingerprint ?? "无")），下次登录重新配给")
+    }
+
     /// 外部（如扩展/调试）写入的 anisette 快照。
     func ingest(_ headers: AnisetteHeaders) {
         latest = headers

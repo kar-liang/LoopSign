@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var pairingMessage: String?
     @State private var anisetteMessage: String?
     @State private var isTestingAnisette = false
+    @State private var showClearProvisioningConfirm = false
     @State private var selfTestLines: [String] = []
     @State private var isRunningSelfTest = false
     @State private var pairingPin: String?
@@ -272,9 +273,24 @@ struct SettingsView: View {
                         isEnabled: !isTestingAnisette) {
                 runAnisetteTest()
             }
+
+            GlassButton(title: "清除配给状态",
+                        systemImage: "trash",
+                        isEnabled: !isTestingAnisette) {
+                showClearProvisioningConfirm = true
+            }
         }
         .padding(LSTheme.cardPadding)
         .glassCard(cornerRadius: LSTheme.cornerL)
+        .alert("清除配给状态？", isPresented: $showClearProvisioningConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("清除", role: .destructive) {
+                anisette.clearProvisioningState()
+                anisetteMessage = "配给状态已清除，下次登录将用新 identifier 重新配给。"
+            }
+        } message: {
+            Text("将删除钥匙串中的 v3 配给状态（identifier 与 adi_pb）。下次登录会生成新 identifier 并重新配给，相当于换一台新设备登录。仅在登录持续失败（如 -22410）时使用。")
+        }
     }
 
     private func runAnisetteTest() {

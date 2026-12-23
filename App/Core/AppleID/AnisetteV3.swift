@@ -80,6 +80,20 @@ actor AnisetteV3Provider {
 
     var isProvisioned: Bool { state.isProvisioned }
 
+    /// 清除钥匙串里的 v3 配给状态（identifier + adi_pb），返回被清 identifier 的指纹
+    /// （无状态或解码失败返回 nil）。下次取头生成新 identifier 并重新配给。
+    /// 只删 v3-state 一项，不动其他钥匙串内容。
+    static func clearPersistedState() -> String? {
+        var fingerprint: String?
+        if let data = KeychainStore.get(service: keychainService, account: keychainAccount),
+           let decoded = try? JSONDecoder().decode(AnisetteV3State.self, from: data),
+           decoded.identifier.count == 16 {
+            fingerprint = decoded.identifierFingerprint
+        }
+        KeychainStore.delete(service: keychainService, account: keychainAccount)
+        return fingerprint
+    }
+
     /// 取一份新的 anisette 头。单次最多尝试 3 个服务器；取头失败不消耗登录尝试（还没走到 SRP）。
     func headers(sim: String? = nil) async throws -> AnisetteHeaders {
         AppLog.info("anisette", "取头：服务器 \(servers.map { Self.host(of: $0) }.joined(separator: ", "))，identifier 指纹 \(state.identifierFingerprint)，provisionedServer \(state.provisionedServer.map { Self.host(of: $0) } ?? "无")，adi_pb \(state.adiPB?.count ?? 0) 字节")
