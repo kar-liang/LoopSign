@@ -293,7 +293,11 @@ actor GrandSlamClient {
             "cpd": cpd(anisette: headers),
             "o": "apptokens"
         ]
-        let response = try await gsPost(body: request, headers: headers)
+        // 分阶段宣称：apptokens 改宣称 Mac（非 Mac 身份 ec=-80046 不发 Xcode 令牌），
+        // anisette 头（CPD）与 identifier 不变；原始身份已是 Mac 时行为不变。
+        let stageInfo = clientInfo(from: headers).forXcodeTokenStage
+        AppLog.info("auth", "apptokens 阶段宣称 \(headers.clientInfoKind)->\(stageInfo.kind)")
+        let response = try await gsPost(body: request, headers: headers, clientInfoOverride: stageInfo)
         let status = response.dictionary("Status")
         let ec = response.int("ec", default: status.int("ec", default: 0))
         guard ec == 0 else {
@@ -544,8 +548,11 @@ actor GrandSlamClient {
     }
 
     /// GsService2 请求：anisette 只进 CPD，HTTP 头只带与 ADI 类型一致的基础头。
-    private func gsPost(body: [String: Any], headers: AnisetteHeaders) async throws -> [String: Any] {
-        let info = clientInfo(from: headers)
+    /// clientInfoOverride 仅 apptokens 阶段传入（分阶段宣称 Mac）；init/complete 不传，保持原始身份。
+    private func gsPost(body: [String: Any],
+                        headers: AnisetteHeaders,
+                        clientInfoOverride: AnisetteClientInfo? = nil) async throws -> [String: Any] {
+        let info = clientInfoOverride ?? clientInfo(from: headers)
         let url = await GrandSlamTransport.gsServiceURL(clientInfo: info)
         return try await GrandSlamTransport.plistPost(url: url, body: body, wrap: true, clientInfo: info)
     }

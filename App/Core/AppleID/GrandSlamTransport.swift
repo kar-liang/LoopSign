@@ -33,6 +33,20 @@ struct AnisetteClientInfo: Codable, Equatable, Sendable {
     static func normalizedForApple(_ raw: String) -> String {
         raw.replacingOccurrences(of: "<macOS;", with: "<Mac OS X;")
     }
+
+    /// apptokens / 开发者服务阶段宣称的 Mac 身份（与 URL bag 谎报的 client-info 同一份）。
+    static let macClaimClientInfo = "<Mac15,7> <Mac OS X;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+    static let macClaimUserAgent = "akd/1.0 CFNetwork/808.1.4"
+
+    /// 分阶段宣称：init / complete / 双重认证保持 anisette 原始身份（windows/android 均可过 GSA），
+    /// 但 apptokens 阶段 Apple 做 Xcode 令牌策略检查，非 Mac 身份不发 com.apple.gs.xcode.auth
+    /// 令牌（ec=-80046），后续开发者服务同样要宣称 Mac。原始身份已是 Mac 时原样返回；
+    /// anisette 头与 identifier 不在此处，始终不变。
+    var forXcodeTokenStage: AnisetteClientInfo {
+        guard kind != "macos" else { return self }
+        return AnisetteClientInfo(clientInfo: Self.macClaimClientInfo,
+                                  userAgent: Self.macClaimUserAgent)
+    }
 }
 
 /// GrandSlam 传输层：URL bag 拉取与 plist 请求封装（对齐 isideload 的 GrandSlam 客户端）。
@@ -46,7 +60,7 @@ enum GrandSlamTransport {
     static let appInfo = "com.apple.gs.xcode.auth"
     static let fallbackGsServiceURL = "https://gsa.apple.com/grandslam/GsService2"
     private static let urlBagURL = "https://gsa.apple.com/grandslam/GsService2/lookup"
-    private static let urlBagClientInfo = "<Mac15,7> <Mac OS X;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+    private static let urlBagClientInfo = AnisetteClientInfo.macClaimClientInfo
 
     private static let bagCache = URLBagCache()
 
