@@ -55,7 +55,8 @@ iOS 17+ 的设备服务（`remoted` 的 RSD 端口 49152 等）对「来自回�
 - 不设置 `dnsSettings` 与 IPv6；
 - `LoopbackVPNManager` 用 `NETunnelProviderManager` 一键启停：providerBundleIdentifier 从嵌入的 appex 动态读取（抗重签名改 ID），save 后 load 再 start；用户开启过内置回环时，续签前自动拉起；
 - 扩展通过 `handleAppMessage("stats")` 返回 `LoopbackStats`（反射包数/字节数）；
-- 签名需 packet-tunnel-provider entitlement（付费/企业证书）；免费 Apple ID 无法启用，App 内引导改用外部 LocalDevVPN。
+- 签名需 packet-tunnel-provider entitlement（付费/企业证书）；免费 Apple ID 无法启用，App 内引导改用外部 LocalDevVPN；
+- CI 的 `scripts/build-unsigned-ipa.sh` 在打包前断言 `PlugIns/LoopbackTunnel.appex` 已嵌入且其 `NSExtensionPointIdentifier` 为 packet-tunnel，扩展缺失时构建直接失败。
 
 ### 2.4 诊断
 
