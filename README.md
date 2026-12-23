@@ -30,7 +30,7 @@ LoopSign/
 │   ├── build-unsigned-ipa.sh       xcodegen + xcodebuild → build/LoopSign-unsigned.ipa
 │   └── make_icon.py                生成 1024 应用图标
 ├── Shared/                         App 与扩展共用（回环常量、统计模型）
-├── LoopbackExtension/              NetworkExtension：PacketTunnelProvider + LoopbackRelay
+├── LoopbackExtension/              NetworkExtension：PacketTunnelProvider 包反射
 ├── App/
 │   ├── LoopSignApp.swift / AppModel.swift
 │   ├── Theme/                      Liquid Glass 主题、玻璃卡片/按钮/胶囊、氛围背景
