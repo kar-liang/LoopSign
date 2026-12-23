@@ -53,7 +53,7 @@ LoopSign/
 
 1. 把 `LoopSign/` 推到 GitHub 仓库（`main` 分支）。
 2. Actions 会自动运行 **Cloud Build**（也可手动 `workflow_dispatch`）。
-3. 产物：`LoopSign-unsigned-ipa`（未签名 `LoopSign.ipa`，含 `PlugIns/LoopbackTunnel.appex`）。
+3. 产物：`LoopSign-unsigned-ipa`（未签名 `LoopSign.ipa`，含 `PlugIns/LoopbackTunnel.appex`；签名安装前请确认 appex 未被签名工具剥离）。
 
 流水线步骤：`xcodegen generate` → `scripts/build-zsign.sh` 拉取 OpenSSL.xcframework 并把 zsign 源码（`src/` + `src/common/` + third-party，排除 CLI 与 Windows 专用文件）+ `ZSignGlue.cpp` 编译成 `ZSign.xcframework`（失败则自动退回桩库）→ `xcodebuild` 未签名 Release → 打包 IPA。
 
