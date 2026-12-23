@@ -19,7 +19,7 @@
 │   └─ LoopbackVPNManager（NETunnelProviderManager）                 │
 └───────────────────────────────┬──────────────────────────────────┘
                                 │ 10.7.0.0/24（utun）
-┌──────────────────── LoopSignLoopback.appex ───────────────────────┐
+┌──────────────────── LoopbackTunnel.appex ───────────────────────┐
 │ PacketTunnelProvider                                              │
 │   └─ LoopbackRelay：用户态 TCP 中继 10.7.0.1:port → 127.0.0.1:port │
 └───────────────────────────────────────────────────────────────────┘
@@ -38,30 +38,24 @@ App Group：`group.com.loopsign.app`
 
 iOS 17+ 的设备服务（`remoted` 的 RSD 端口 49152 等）对「来自回环地址的连接」不友好；而沙盒 App 直接连接 `127.0.0.1:49152` 也拿不到与「远端主机」同等的待遇。SideKite / StosVPN / LocalDevVPN 的做法是：
 
-1. 建一个只路由 `10.7.0.0/24` 的 PacketTunnel（不接管默认路由、不改 DNS）；
+1. 建一个只路由 `10.7.0.1/32` 的 PacketTunnel（接口 `10.7.1.1/32`，不接管默认路由、不改 DNS）；
 2. App 连接 `10.7.0.1:<port>`，数据包进入 utun；
-3. 扩展在用户态把这条 TCP 连接**中继到 `127.0.0.1:<port>`**；
-4. 设备服务看到的对端地址是 utun 地址 `10.7.0.1`，于是按正常远端连接处理。
+3. 扩展交换包的源/目的地址后原样写回（包反射，端口不变、校验和天然不变），内核把包投递给监听该端口的本机系统服务；
+4. 回包再次反射，连接在本机内部闭合；设备服务看到的对端是 `10.7.0.1`，按正常远端连接处理。
 
-### 2.2 LoopbackRelay 状态机
+反射思路参考 soci-art/3uFPSync-iOS 的内置回环（MIT License，Copyright (c) 2026 Grace (soci-art)），与 LocalDevVPN / StosVPN 的地址约定一致，外部回环可互为备选。0.4.0 曾尝试纯 Swift WireGuard 应答器（PR #10），因复杂度过高放弃，改回此方案。
 
-`LoopbackExtension/LoopbackRelay.swift` 实现了一个精简的用户态 TCP 端点：
+### 2.2 包反射
 
-- 解析 IPv4 + TCP 头，只接受目的地址 `10.7.0.1`、协议 6 的包（兼容 utun 4 字节地址族前缀）；
-- `SYN` → 建连接状态、回 `SYN|ACK`、对 `127.0.0.1:<dport>` 发起 `NWConnection`；
-- 客户端数据 → 按序推进 `rcvNxt`，转发给 `NWConnection`，回 `ACK`（重传/乱序统一回当前期望序号）；
-- 对端数据 → 切 1300 字节以内分段，`PSH|ACK` 写回 utun；
-- `FIN` 双向半关闭，`RST`/对端失败回 `RST`，120 秒空闲回收；
-- 自行计算 IPv4 头校验和与含伪首部的 TCP 校验和。
-
-取舍：utun 本地无损保序，不做重传、拥塞控制、窗口缩放与乱序重组；窗口固定通告 65535。
+`Shared/PacketReflection.swift` 是全部变换逻辑（纯函数，有单测）：仅处理 AF_INET 且 ≥20 字节的包，交换 IPv4 头字节 12-15 与 16-19；不改端口/协议/载荷，不建连接表。IPv4 头校验和与 TCP/UDP 伪头校验和都是 16 位字反码和，交换地址只是换求和项位置，无需重算。
 
 ### 2.3 隧道配置
 
-- IPv4：`10.7.0.1/24`，includedRoutes 仅 `10.7.0.0/24`，MTU 1500；
-- 不设置 `dnsSettings`；
-- `LoopbackVPNManager` 保存配置时启用 On-Demand（`NEOnDemandRuleConnect`），隧道被系统回收或重启后可自动恢复，这是后台续签在线的前提；
-- 扩展通过 `handleAppMessage("stats")` 返回 `LoopbackStats`（活动/累计连接、双向字节数、丢包数）。
+- IPv4：接口 `10.7.1.1/32`，includedRoutes 仅 `10.7.0.1/32`，excludedRoutes 排除默认路由，MTU 1500；
+- 不设置 `dnsSettings` 与 IPv6；
+- `LoopbackVPNManager` 用 `NETunnelProviderManager` 一键启停：providerBundleIdentifier 从嵌入的 appex 动态读取（抗重签名改 ID），save 后 load 再 start；用户开启过内置回环时，续签前自动拉起；
+- 扩展通过 `handleAppMessage("stats")` 返回 `LoopbackStats`（反射包数/字节数）；
+- 签名需 packet-tunnel-provider entitlement（付费/企业证书）；免费 Apple ID 无法启用，App 内引导改用外部 LocalDevVPN。
 
 ### 2.4 诊断
 

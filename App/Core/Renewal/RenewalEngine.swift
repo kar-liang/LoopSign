@@ -96,7 +96,7 @@ final class RenewalEngine {
         do {
             try await ensureTunnelReady()
         } catch {
-            AppLog.warn("renewal", "外部隧道未就绪，本轮续签跳过（\(due.count) 个到期）")
+            AppLog.warn("renewal", "回环隧道未就绪，本轮续签跳过（\(due.count) 个到期）")
             progress = Progress(recordID: nil, appName: "", phase: .failed(error.localizedDescription), detail: error.localizedDescription)
             return
         }
@@ -122,14 +122,15 @@ final class RenewalEngine {
         return now.timeIntervalSince(lastEvent.date) >= 6 * 3600
     }
 
-    /// 只查外部回环隧道是否可达（不含账号/配对检查）。
+    /// 确保回环隧道可达（不含账号/配对检查）：用户开过内置回环时自动拉起，
+    /// 外部 LocalDevVPN 已连接时探测直接通过。
     private func ensureTunnelReady() async throws {
-        await vpn.refresh()
-        guard vpn.status == .connected else { throw InstallError.loopbackNotConnected }
+        guard await vpn.ensureConnectedForRenewal() else {
+            throw InstallError.loopbackNotConnected
+        }
     }
 
-    /// 确保外部回环隧道可达、Apple ID 已登录、配对文件就绪。
-    /// 隧道由 LocalDevVPN / StosVPN 提供，本 App 只探测，不代管开关。
+    /// 确保回环隧道可达、Apple ID 已登录、配对文件就绪。
     func ensureTransportReady(appleID: String = "") async throws {
         try await ensureTunnelReady()
 

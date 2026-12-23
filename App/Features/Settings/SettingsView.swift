@@ -24,7 +24,7 @@ struct SettingsView: View {
             ScrollView {
                 VStack(spacing: LSTheme.stackSpacing) {
                     header
-                    settingsRow(title: "账号与回环", subtitle: "Apple ID 登录、团队与外部隧道状态",
+                    settingsRow(title: "账号与回环", subtitle: "Apple ID 登录、团队与回环隧道状态",
                                 systemImage: "person.crop.circle", tint: LSTheme.indigo) {
                         accountPage
                     }
@@ -324,7 +324,7 @@ struct SettingsView: View {
                     pairingMessage = "配对文件已移除。"
                 }
             } else {
-                Text("尚未导入配对文件。导入后才能通过外部隧道访问设备安装服务。")
+                Text("尚未导入配对文件。导入后才能通过回环隧道访问设备安装服务。")
                     .font(.caption)
                     .foregroundStyle(Color.lsSecondaryText)
             }
@@ -369,8 +369,8 @@ struct SettingsView: View {
             GlassSectionHeader(title: "安装链路自检", subtitle: "本机配对 → 配对验证 → 隧道 → RSD 服务发现（M2e）")
 
             Text(vpn.status == .connected
-                 ? "外部隧道就绪。可以开始本机配对或配对验证。"
-                 : "先打开 LocalDevVPN 等外部隧道，隧道就绪后再自检。")
+                 ? "回环隧道就绪。可以开始本机配对或配对验证。"
+                 : "先开启内置回环（或连接 LocalDevVPN），隧道就绪后再自检。")
                 .font(.caption)
                 .foregroundStyle(Color.lsSecondaryText)
 
@@ -548,9 +548,9 @@ struct SettingsView: View {
             infoRow("回环网段", "\(LoopbackConstants.subnet)/24 → \(LoopbackConstants.gateway)")
             infoRow("RSD 端口", "\(LoopbackConstants.rsdPort)")
             infoRow("App Group", LoopbackConstants.appGroupID)
-            infoRow("外部隧道", vpn.status == .connected ? "就绪" : "未就绪（LocalDevVPN / StosVPN）")
+            infoRow("回环隧道", vpn.status == .connected ? (vpn.source == .builtIn ? "就绪（内置）" : "就绪（外部）") : "未就绪")
 
-            Text("提示：环签不内置 VPN。续签与安装前请先连接 LocalDevVPN（或 StosVPN），环签会通过 10.7.0.1 访问设备服务；隧道未开时只发提醒，不会标记续签失败。")
+            Text("提示：续签与安装前请先开启内置回环（设置页一键开启）；签名不带 Network Extension 权限时改用 LocalDevVPN。环签通过 10.7.0.1 访问设备服务，隧道未开时只发提醒，不会标记续签失败。")
                 .font(.caption2)
                 .foregroundStyle(Color.lsSecondaryText)
                 .fixedSize(horizontal: false, vertical: true)

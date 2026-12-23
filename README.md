@@ -10,8 +10,8 @@ iOS 原生 SwiftUI 侧载签名工具：**Apple ID 免费签名（ID 签） + �
 | 模块 | 状态 | 说明 |
 | --- | --- | --- |
 | 云构建流水线 | ✅ 已跑通 | GitHub Actions `macos-26` → 未签名 IPA（含 NetworkExtension）；真实 zsign + OpenSSL 已编入并链接成功 |
-| 本地回环 VPN 扩展 | ✅ 实现完成 | `PacketTunnelProvider` + 用户态 TCP 中继（10.7.0.1:port → 127.0.0.1:port） |
-| 回环管理 / 诊断 | ✅ 实现完成 | 连接/断开/按需保持、统计、TCP 探测、RSD 握手自检 |
+| 内置回环 VPN 扩展 | ✅ 实现完成 | `PacketTunnelProvider` 包反射（交换源/目的地址，参考 soci-art/3uFPSync-iOS，MIT）；外部 LocalDevVPN 可作备选 |
+| 回环管理 / 诊断 | ✅ 实现完成 | 内置回环一键启停、续签自动拉起、TCP 探测、RSD 握手自检 |
 | Liquid Glass UI | ✅ 实现完成 | 首页 / 回环 / 签名 / 设置 四个页面 |
 | 自动续签引擎 + 后台调度 | ✅ 实现完成 | 到期前 36h 触发，BGProcessing + BGAppRefresh + 本地提醒 |
 | ID 签核心链路 | 🟡 SRP 已接入，待 Apple 真机联调 | GrandSlam 已实现 A2k、s2k/s2k_fo 派生、M1/M2 双向校验与 SPD 解密；密码只用于本地派生，不会发送明文 |
@@ -53,7 +53,7 @@ LoopSign/
 
 1. 把 `LoopSign/` 推到 GitHub 仓库（`main` 分支）。
 2. Actions 会自动运行 **Cloud Build**（也可手动 `workflow_dispatch`）。
-3. 产物：`LoopSign-unsigned-ipa`（未签名 `LoopSign.ipa`，含 `PlugIns/LoopSignLoopback.appex`）。
+3. 产物：`LoopSign-unsigned-ipa`（未签名 `LoopSign.ipa`，含 `PlugIns/LoopbackTunnel.appex`）。
 
 流水线步骤：`xcodegen generate` → `scripts/build-zsign.sh` 拉取 OpenSSL.xcframework 并把 zsign 源码（`src/` + `src/common/` + third-party，排除 CLI 与 Windows 专用文件）+ `ZSignGlue.cpp` 编译成 `ZSign.xcframework`（失败则自动退回桩库）→ `xcodebuild` 未签名 Release → 打包 IPA。
 
@@ -61,7 +61,7 @@ LoopSign/
 
 ### 关于签名权限（重要）
 
-内置回环 VPN 依赖两项 entitlement：`com.apple.developer.networking.networkextension`（packet-tunnel-provider）与 `com.apple.security.application-groups`。
+内置回环 VPN 依赖 entitlement：主 App 与扩展的 `com.apple.developer.networking.networkextension`（packet-tunnel-provider）、主 App 的 `com.apple.developer.networking.vpn.api`（allow-vpn）与 `com.apple.security.application-groups`。重签名时须给主 App 与 `PlugIns/LoopbackTunnel.appex` 分别注入对应 entitlements，且同一 Team。
 **免费 Apple ID 的描述文件不包含 Network Extension 权限**（SideKite 同样在文案里注明这一点）。因此：
 
 - **App 本体**：用带上述权限的证书签名（付费开发者账号 / 企业证书 / 越狱或 TrollStore 安装）→ 内置回环可用；

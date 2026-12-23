@@ -4,13 +4,21 @@ import Foundation
 public enum LoopbackConstants {
     public static let appGroupID = "group.com.loopsign.app"
 
-    /// 回环虚拟网关：由外部 VPN（LocalDevVPN / StosVPN）提供，App 连接 10.7.0.1:<port>
-    /// 即可到达设备本机服务（源地址为 utun 地址，remoted / lockdownd 会按远端连接接受）。
-    /// LoopSign 不内置隧道扩展，只探测该地址是否可达。
+    /// 回环对端地址：App 连接 10.7.0.1:<port> 即可到达设备本机服务
+    /// （remoted / lockdownd 会按远端连接接受）。内置回环扩展与外部
+    /// LocalDevVPN / StosVPN 都用这个约定地址，两者可互为备选。
     public static let gateway = "10.7.0.1"
+    /// 内置回环隧道的本机接口地址（utun 地址，/32）。
+    public static let interfaceAddress = "10.7.1.1"
     public static let subnet = "10.7.0.0"
     public static let netmask = "255.255.255.0"
     public static let mtu = 1500
+
+    /// 内置回环扩展的 Bundle ID（回退值；运行时优先从嵌入的 appex 动态读取，
+    /// 抗重签名工具改写 Bundle ID）。
+    public static let tunnelBundleID = "com.loopsign.app.loopback"
+    /// 嵌入扩展的 appex 目录名。
+    public static let tunnelExtensionName = "LoopbackTunnel"
 
     /// iOS 17+ 远程配对服务（RSD）监听端口。
     public static let rsdPort: UInt16 = 49152

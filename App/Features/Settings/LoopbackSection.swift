@@ -52,10 +52,24 @@ struct LoopbackSection: View {
                 .foregroundStyle(Color.lsSecondaryText)
                 .multilineTextAlignment(.center)
 
-            GlassProminentButton(title: vpn.status.isBusy ? "正在检测…" : "检测隧道",
-                                 systemImage: "waveform.path.ecg",
-                                 tint: LSTheme.teal,
-                                 isLoading: vpn.status.isBusy) {
+            if vpn.isBundled {
+                GlassProminentButton(title: vpn.builtInActive ? "关闭内置回环" : "开启内置回环",
+                                     systemImage: vpn.builtInActive ? "link.badge.minus" : "link.badge.plus",
+                                     tint: vpn.builtInActive ? LSTheme.rose : LSTheme.teal,
+                                     isLoading: vpn.status.isBusy) {
+                    Task {
+                        if vpn.builtInActive {
+                            await vpn.disconnect()
+                        } else {
+                            await vpn.connect()
+                        }
+                    }
+                }
+            }
+
+            GlassButton(title: vpn.status.isBusy ? "正在检测…" : "检测隧道",
+                        systemImage: "waveform.path.ecg",
+                        isEnabled: !vpn.status.isBusy) {
                 Task { await vpn.refresh() }
             }
 
@@ -75,9 +89,12 @@ struct LoopbackSection: View {
 
     private var diagnosticsCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            GlassSectionHeader(title: "链路诊断", subtitle: "验证 10.7.0.1 是否能穿过外部隧道到达设备本机")
+            GlassSectionHeader(title: "链路诊断", subtitle: "验证 10.7.0.1 是否能穿过回环隧道到达设备本机")
 
             diagnosticRow(title: "隧道状态", value: statusTitle, tint: statusTint)
+            diagnosticRow(title: "回环来源",
+                          value: vpn.source == .builtIn ? "内置回环" : (vpn.source == .external ? "外部隧道（LocalDevVPN 等）" : "未连接"),
+                          tint: vpn.source == .none ? LSTheme.amber : LSTheme.mint)
             diagnosticRow(title: "配对文件",
                           value: pairing.hasPairing ? "已导入（\(pairing.info?.kind == .remote ? "远程配对" : "旧版配对")）" : "未导入",
                           tint: pairing.hasPairing ? LSTheme.mint : LSTheme.amber)
@@ -120,7 +137,7 @@ struct LoopbackSection: View {
     private var principleCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             GlassSectionHeader(title: "工作原理")
-            stepRow(index: 1, title: "外部回环隧道", text: "LocalDevVPN / StosVPN 在本机建立 10.7.0.1 回环，普通上网流量不经过它。环签不内置隧道，只探测是否可达。")
+            stepRow(index: 1, title: "内置回环隧道", text: "点「开启内置回环」即可在本机建立 10.7.0.1 回环，只有发往 10.7.0.1 的流量进隧道，普通上网不受影响。签名不带 Network Extension 权限（如免费 Apple ID）时，可改用 LocalDevVPN 等外部回环作备选。")
             stepRow(index: 2, title: "设备服务访问", text: "App 连接 10.7.0.1:49152，请求到达设备本机的远程配对服务（RSD），完成配对验证后即可安装应用。")
             stepRow(index: 3, title: "免电脑续签", text: "后台任务在到期前通过隧道完成：刷新描述文件 → zsign 重签 → 覆盖安装，全程不需要电脑。隧道未开时只发提醒，不会标记续签失败。")
         }
@@ -182,15 +199,19 @@ struct LoopbackSection: View {
     private var statusDetail: String {
         switch vpn.status {
         case .connected:
-            return "外部隧道已连通，可以签名安装与自动续签。"
+            return vpn.source == .builtIn
+                ? "内置回环已连通，可以签名安装与自动续签。"
+                : "外部隧道已连通，可以签名安装与自动续签。"
         case .connecting, .reasserting:
-            return "正在探测 10.7.0.1:\(LoopbackConstants.rsdPort)…"
+            return "正在连接 / 探测 10.7.0.1:\(LoopbackConstants.rsdPort)…"
         case .disconnecting:
             return "正在关闭隧道…"
         case .invalid:
-            return "隧道配置无效，请检查外部 VPN 软件。"
+            return "隧道配置无效，请重新开启内置回环或检查外部 VPN 软件。"
         default:
-            return "请先打开 LocalDevVPN（或 StosVPN）并连接，再回到这里检测。"
+            return vpn.isBundled
+                ? "点「开启内置回环」一键连接；也可以先连接 LocalDevVPN 再检测。"
+                : "请先打开 LocalDevVPN（或 StosVPN）并连接，再回到这里检测。"
         }
     }
 }

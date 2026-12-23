@@ -1,9 +1,14 @@
 import Foundation
+import NetworkExtension
 import Observation
 
-/// 外部回环隧道状态监测：LoopSign 不再内置 VPN 扩展，隧道由 LocalDevVPN / StosVPN 等
-/// 外部软件提供。状态通过 TCP 探测 10.7.0.1:49152（RSD 端口）得出：
-/// 能连上 = 隧道已就绪且设备服务可达；连不上 = 提示用户先连接外部 VPN。
+/// 回环隧道管理：优先内置 PacketTunnel 扩展（包反射，见 LoopbackExtension），
+/// 外部 LocalDevVPN / StosVPN 仍可作备选。两者都把 10.7.0.1 落回本机，
+/// 就绪判定统一靠 TCP 探测 10.7.0.1:49152（RSD 端口）。
+///
+/// 内置回环需要签名带 packet-tunnel-provider entitlement（付费/企业证书）；
+/// 免费 Apple ID 签名无法启用，此时引导用户改用外部回环。
+/// 启停方式参考 soci-art/3uFPSync-iOS（MIT，Copyright (c) 2026 Grace (soci-art)）。
 @MainActor
 @Observable
 final class LoopbackVPNManager {
@@ -14,45 +19,217 @@ final class LoopbackVPNManager {
         var isConnected: Bool { self == .connected }
     }
 
+    /// 当前回环由谁提供（探测连通时判定）。
+    enum Source {
+        case none, builtIn, external
+    }
+
     private(set) var status: TunnelStatus = .unknown
-    private(set) var configured = true
+    private(set) var source: Source = .none
+    /// 内置隧道配置是否已写入系统（首次开启需用户在系统弹窗里允许）。
+    private(set) var configured = false
+    /// 内置扩展是否随包存在（精简包/签名工具删扩展时为 false，隐藏入口）。
+    private(set) var isBundled = false
+    /// 内置隧道本身是否处于已连接（区别于外部隧道提供的连通）。
+    private(set) var builtInActive = false
     private(set) var lastError: String?
     private(set) var stats: LoopbackStats?
     private(set) var lastProbe: LoopbackProbeResult?
     private(set) var lastProbeAt: Date?
 
+    private var manager: NETunnelProviderManager?
     private var probing = false
+    private var statusObserver: NSObjectProtocol?
 
-    /// 探测外部隧道是否就绪（结果写入 status）。
+    private static let description = "环签内置回环"
+    private static let enabledKey = "builtInLoopbackEnabled"
+
+    /// 用户是否开启过内置回环（续签时据此自动拉起；手动关闭后不再自动拉）。
+    var userEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.enabledKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.enabledKey) }
+    }
+
+    init() {
+        isBundled = Self.extensionBundleURL != nil
+        statusObserver = NotificationCenter.default.addObserver(
+            forName: .NEVPNStatusDidChange, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let connection = note.object as? NEVPNConnection else { return }
+            Task { @MainActor [weak self] in
+                guard let self, connection === self.manager?.connection else { return }
+                self.builtInActive = connection.status == .connected
+                if connection.status == .connected || connection.status == .disconnected {
+                    await self.refresh()
+                }
+            }
+        }
+    }
+
+    // MARK: - 扩展定位
+
+    /// 嵌入的 appex 路径；签名工具可能改写 Bundle ID，故运行时动态读取。
+    private static var extensionBundleURL: URL? {
+        guard let plugIns = Bundle.main.builtInPlugInsURL else { return nil }
+        let url = plugIns.appendingPathComponent("\(LoopbackConstants.tunnelExtensionName).appex")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    private var providerBundleID: String {
+        if let url = Self.extensionBundleURL,
+           let identifier = Bundle(url: url)?.bundleIdentifier {
+            return identifier
+        }
+        return LoopbackConstants.tunnelBundleID
+    }
+
+    // MARK: - 状态探测
+
+    /// 刷新内置配置状态并探测 10.7.0.1 是否可达（结果写入 status/source）。
     func refresh() async {
         guard !probing else { return }
         probing = true
+        await loadManager()
         if status != .connected { status = .connecting }
         let result = await LoopbackDiagnostics.probe()
         lastProbe = result
         lastProbeAt = Date()
-        status = result.reachable ? .connected : .disconnected
-        lastError = result.reachable ? nil : "外部回环隧道未就绪：请先打开 LocalDevVPN（或 StosVPN）并连接，再回到环签。"
+        if result.reachable {
+            status = .connected
+            source = builtInActive ? .builtIn : .external
+            lastError = nil
+        } else {
+            status = .disconnected
+            source = .none
+            if lastError == nil {
+                lastError = "回环未就绪：点「开启内置回环」，或先连接 LocalDevVPN（备选）再检测。"
+            }
+        }
         probing = false
     }
 
-    /// 兼容旧接口：外部隧道无法由本 App 拉起，这里只做一次探测并给出引导。
+    /// 只拾取已有配置，不创建（refresh 用，避免无谓触发系统弹窗）。
+    private func loadManager() async {
+        isBundled = Self.extensionBundleURL != nil
+        guard isBundled,
+              let managers = try? await NETunnelProviderManager.loadAllFromPreferences()
+        else {
+            configured = false
+            builtInActive = false
+            return
+        }
+        manager = managers.first { candidate in
+            (candidate.protocolConfiguration as? NETunnelProviderProtocol)?
+                .providerBundleIdentifier == providerBundleID
+                || candidate.localizedDescription == Self.description
+        }
+        configured = manager != nil
+        builtInActive = manager?.connection.status == .connected
+    }
+
+    // MARK: - 启停内置回环
+
+    /// 开启内置回环：写配置（首次触发系统 VPN 授权弹窗）→ 启动 → 等待连通。
     func connect() async {
+        guard isBundled else {
+            lastError = "此安装包不含内置回环扩展，请改用 LocalDevVPN 等外部回环。"
+            await refresh()
+            return
+        }
+        lastError = nil
+        status = .connecting
+        do {
+            let manager = try await configuredManager()
+            if manager.connection.status != .connected,
+               manager.connection.status != .connecting {
+                try manager.connection.startVPNTunnel()
+            }
+            userEnabled = true
+            // 等隧道起来（状态通知有约 1 秒延迟，轮询兜底）。
+            for _ in 0..<16 {
+                if manager.connection.status == .connected { break }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            builtInActive = manager.connection.status == .connected
+            if !builtInActive {
+                lastError = "内置回环启动失败：多半是签名缺少 Network Extension 权限"
+                    + "（免费 Apple ID 无法启用），可改用 LocalDevVPN 等外部回环。"
+            }
+        } catch {
+            lastError = "内置回环开启失败：\(error.localizedDescription)。"
+                + "若签名不带 Network Extension 权限（免费 Apple ID），请改用外部回环。"
+        }
         await refresh()
     }
 
-    /// 兼容旧接口：外部隧道的开关在 VPN 软件里，本 App 不代管。
+    /// 关闭内置回环（外部隧道不受影响，探测仍可能显示就绪）。
     func disconnect() async {
-        lastError = "回环隧道由外部 VPN 软件管理，请在 LocalDevVPN（或 StosVPN）中断开。"
+        userEnabled = false
+        await loadManager()
+        if let connection = manager?.connection,
+           connection.status == .connected || connection.status == .connecting {
+            status = .disconnecting
+            connection.stopVPNTunnel()
+            try? await Task.sleep(for: .milliseconds(600))
+        }
+        lastError = nil
         await refresh()
+    }
+
+    /// 续签前确保回环就绪：已连通直接返回；用户开过内置回环则自动拉起一次。
+    @discardableResult
+    func ensureConnectedForRenewal() async -> Bool {
+        await refresh()
+        if status == .connected { return true }
+        guard userEnabled, isBundled else { return false }
+        await connect()
+        return status == .connected
     }
 
     func removeConfiguration() async {
+        await loadManager()
+        userEnabled = false
+        if let manager {
+            manager.connection.stopVPNTunnel()
+            try? await manager.removeFromPreferences()
+            self.manager = nil
+        }
+        lastError = nil
         await refresh()
     }
 
-    /// 兼容旧接口：外部隧道没有本 App 的中继统计。
+    /// 取或建内置隧道配置并保存。save 后必须 load，否则启动会报配置无效。
+    private func configuredManager() async throws -> NETunnelProviderManager {
+        await loadManager()
+        let manager = self.manager ?? NETunnelProviderManager()
+        let proto = (manager.protocolConfiguration as? NETunnelProviderProtocol)
+            ?? NETunnelProviderProtocol()
+        proto.providerBundleIdentifier = providerBundleID
+        // 回环无真服务端，serverAddress 只是 NEVPNProtocol 必填项。
+        proto.serverAddress = LoopbackConstants.gateway
+        manager.protocolConfiguration = proto
+        manager.localizedDescription = Self.description
+        manager.isEnabled = true
+        try await manager.saveToPreferences()
+        try await manager.loadFromPreferences()
+        self.manager = manager
+        configured = true
+        return manager
+    }
+
+    // MARK: - 统计
+
+    /// 向扩展要反射计数（外部隧道时为空）。
     func fetchStats() async {
-        stats = nil
+        await loadManager()
+        guard builtInActive,
+              let session = manager?.connection as? NETunnelProviderSession,
+              let data = try? await session.sendProviderMessage(Data("stats".utf8)),
+              let decoded = try? JSONDecoder().decode(LoopbackStats.self, from: data)
+        else {
+            stats = nil
+            return
+        }
+        stats = decoded
     }
 }
