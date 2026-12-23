@@ -18,10 +18,10 @@
 │   │        RenewalScheduler（BGTask + 本地通知）                    │
 │   └─ LoopbackVPNManager（NETunnelProviderManager）                 │
 └───────────────────────────────┬──────────────────────────────────┘
-                                │ 10.7.0.0/24（utun）
+                                │ 10.7.0.1/32（utun）
 ┌──────────────────── LoopbackTunnel.appex ───────────────────────┐
 │ PacketTunnelProvider                                              │
-│   └─ LoopbackRelay：用户态 TCP 中继 10.7.0.1:port → 127.0.0.1:port │
+│   └─ PacketReflection：交换源/目的地址反射回本机服务           │
 └───────────────────────────────────────────────────────────────────┘
 ```
 
