@@ -288,13 +288,7 @@ struct ProjectsView: View {
     }
 
     private func signedRecord(_ project: ProjectRecord) -> SignedAppRecord? {
-        if let byPath = store.records.first(where: { $0.originalIPAPath == project.fileURL.path }) {
-            return byPath
-        }
-        // Bundle ID 兜底只在该 ID 只有一个项目时用：重复项目（如迁移出的多份
-        // 漫画坞）共用同一 ID 时，兜底会让每份都挂上「已签名」标记。
-        guard projectStore.projects.filter({ $0.bundleID == project.bundleID }).count == 1 else { return nil }
-        return store.records.first { $0.bundleID == project.bundleID }
+        SignedRecordMatcher.record(for: project, in: store.records, allProjects: projectStore.projects)
     }
 
 
