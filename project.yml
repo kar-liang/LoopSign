@@ -68,7 +68,7 @@ targets:
       - path: Shared/LoopbackConstants.swift
       - path: Shared/PacketReflection.swift
     dependencies:
-      - framework: NetworkExtension.framework
+      - sdk: NetworkExtension.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.loopsign.app.loopback
