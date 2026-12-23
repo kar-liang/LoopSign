@@ -239,7 +239,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             GlassSectionHeader(title: "Anisette", subtitle: "Apple 登录风控数据；远程 v3 本机配给")
 
-            TextField("https://ani.jkcoxson.com",
+            TextField("留空使用默认顺序",
                       text: Binding(get: { store.settings.anisetteServerURL }, set: { store.settings.anisetteServerURL = $0 }))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -248,7 +248,7 @@ struct SettingsView: View {
                 .padding(12)
                 .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-            Text("留空使用默认服务 \(LoopbackConstants.defaultAnisetteServer)，失败时自动回退 \(LoopbackConstants.fallbackAnisetteServer)。v3 配给在本机生成独立 identifier，邮箱与密码不会发给 anisette 服务器。旧 v1 共享身份服务已被 Apple 拒绝，不再使用。")
+            Text("填了只用这一台，不再回退；留空按默认顺序回退：\(LoopbackConstants.defaultAnisetteServers.joined(separator: " → "))。改动立即生效，无需重启。v3 配给在本机生成独立 identifier，邮箱与密码不会发给 anisette 服务器。旧 v1 共享身份服务已被 Apple 拒绝，不再使用。")
                 .font(.caption2)
                 .foregroundStyle(Color.lsSecondaryText)
                 .fixedSize(horizontal: false, vertical: true)

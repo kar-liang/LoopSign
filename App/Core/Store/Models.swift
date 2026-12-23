@@ -69,8 +69,9 @@ struct AppSettings: Codable, Equatable {
     /// 回环隧道连上后立即检查一次到期情况。
     var renewOnLoopbackConnect: Bool = true
     var allowCellularRenewal: Bool = true
-    /// anisette 远程服务地址；留空使用 LoopbackConstants.defaultAnisetteServer。
-    var anisetteServerURL: String = LoopbackConstants.defaultAnisetteServer
+    /// anisette 远程服务地址；填了只用这一台，留空按默认顺序回退
+    /// （LoopbackConstants.defaultAnisetteServers）。
+    var anisetteServerURL: String = ""
     /// 可选：优先使用的 Team ID。
     var preferredTeamID: String = ""
 }

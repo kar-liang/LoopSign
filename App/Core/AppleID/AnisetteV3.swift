@@ -13,6 +13,12 @@ struct AnisetteV3State: Codable, Equatable {
 
     var isProvisioned: Bool { adiPB != nil }
 
+    /// identifier 的不可逆指纹（SHA256 前 8 位 hex），只用于日志判别，
+    /// 绝不打印 identifier / adi_pb 原文。
+    var identifierFingerprint: String {
+        String(mdLUHex.prefix(8))
+    }
+
     /// X-Apple-I-MD-LU：SHA256(identifier) 的小写 hex（与 isideload 一致）。
     var mdLUHex: String {
         SHA256.hash(data: identifier).map { String(format: "%02x", $0) }.joined()
@@ -76,6 +82,7 @@ actor AnisetteV3Provider {
 
     /// 取一份新的 anisette 头。单次最多尝试 3 个服务器；取头失败不消耗登录尝试（还没走到 SRP）。
     func headers(sim: String? = nil) async throws -> AnisetteHeaders {
+        AppLog.info("anisette", "取头：服务器 \(servers.map { Self.host(of: $0) }.joined(separator: ", "))，identifier 指纹 \(state.identifierFingerprint)，provisionedServer \(state.provisionedServer.map { Self.host(of: $0) } ?? "无")，adi_pb \(state.adiPB?.count ?? 0) 字节")
         var lastError: Error?
         for server in servers.prefix(3) {
             do {

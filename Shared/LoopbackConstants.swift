@@ -33,12 +33,17 @@ public enum LoopbackConstants {
     public static let settingsFileName = "settings.json"
     public static let anisetteVaultFileName = "anisette-vault.json"
 
-    /// anisette v3 远程配给服务（Windows ADI，本机生成独立 identifier 配给）。
-    /// 旧 v1 共享身份服务（ani.sidestore.io 的 GET /）已被 Apple 拒绝，不再使用。
-    public static let defaultAnisetteServer = "https://mac-ani.jkcoxson.com"
-    /// v3 回退服务器（SideStore 的 Windows ADI 节点）。
-    public static let fallbackAnisetteServer = "https://new.ani.sidestore.io"
-    public static let extraAnisetteServer = "https://ani3.stikstore.app"
+    /// anisette v3 远程配给服务（本机生成独立 identifier 配给），默认顺序：
+    /// ani3 第一、mac-ani 第二、new.ani 第三。用户在设置里填了服务器时只用那一台，
+    /// 留空才按此顺序回退。旧 v1 共享身份服务（ani.sidestore.io 的 GET /）
+    /// 已被 Apple 拒绝，不再使用。
+    public static let defaultAnisetteServer = "https://ani3.stikstore.app"
+    /// v3 回退服务器（jkcoxson 的 Mac ADI 节点）。
+    public static let fallbackAnisetteServer = "https://mac-ani.jkcoxson.com"
+    /// v3 第二回退服务器（SideStore 的 Windows ADI 节点）。
+    public static let extraAnisetteServer = "https://new.ani.sidestore.io"
+    /// 留空配置时的默认服务器顺序。
+    public static let defaultAnisetteServers = [defaultAnisetteServer, fallbackAnisetteServer, extraAnisetteServer]
 }
 
 public enum SharedContainer {

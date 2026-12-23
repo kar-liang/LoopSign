@@ -39,7 +39,7 @@ struct LoopbackSection: View {
                         .foregroundStyle(statusTint)
                     Text(statusTitle)
                         .font(.headline)
-                    Text("10.7.0.1:\(LoopbackConstants.rsdPort)")
+                    Text(verbatim: "10.7.0.1:\(LoopbackConstants.rsdPort)")
                         .font(.caption.monospaced())
                         .foregroundStyle(Color.lsSecondaryText)
                 }
