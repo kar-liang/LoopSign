@@ -93,8 +93,14 @@ final class LoopbackVPNManager {
         probing = true
         await loadManager()
         if status != .connected { status = .connecting }
-        // 免回环直连优先：直连 49152 可达即就绪，不占 VPN 位。
-        let direct = await DirectDeviceTransport.probe(port: LoopbackConstants.rsdPort)
+        // 免回环直连优先：直连 49152 TCP 可达即就绪，不占 VPN 位。
+        // 但直连握手已被系统拒绝并切回环后（路线记忆），不再反复探直连。
+        let direct: (reachable: Bool, detail: String)
+        if DeviceTransport.preferredRoute == .loopback {
+            direct = (false, "直连握手已被系统拒绝（本机来源检查），已切回环")
+        } else {
+            direct = await DirectDeviceTransport.probe(port: LoopbackConstants.rsdPort)
+        }
         directProbeDetail = direct.detail
         if direct.reachable {
             status = .connected
@@ -186,6 +192,26 @@ final class LoopbackVPNManager {
         }
         lastError = nil
         await refresh()
+    }
+
+    /// 直连握手失败回退回环前的准备（0.4.2）：内置隧道已开或外部回环
+    /// （LocalDevVPN 等）已通则不动；都未就绪时拉起内置 PacketTunnel，
+    /// 避免回退连接对着未开的 VPN 超时。拉起失败只记日志，
+    /// 后续回环连接的错误原样上抛。
+    func prepareLoopbackForFallback() async {
+        await loadManager()
+        if builtInActive { return }
+        let probe = await LoopbackDiagnostics.probe()
+        if probe.reachable {
+            AppLog.info("install", "回退回环：外部回环已就绪，不拉起内置隧道")
+            return
+        }
+        guard isBundled else {
+            AppLog.warn("install", "回退回环：无内置回环扩展且外部回环未通，请连接 LocalDevVPN 后重试")
+            return
+        }
+        AppLog.info("install", "回退回环：VPN 未开，拉起内置 PacketTunnel")
+        await connect()
     }
 
     /// 续签前确保回环就绪：已连通直接返回；用户开过内置回环则自动拉起一次。

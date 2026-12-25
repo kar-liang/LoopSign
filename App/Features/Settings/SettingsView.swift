@@ -448,7 +448,8 @@ struct SettingsView: View {
                 }
 
                 selfTestLines.append("连接 \(LoopbackConstants.gateway):\(LoopbackConstants.rsdPort) …")
-                let client = try await RPPairingClient.connect()
+                let client = try await RPPairingClient.connect(
+                    prepareLoopback: { await vpn.prepareLoopbackForFallback() })
                 defer { client.close() }
                 selfTestLines.append("握手成功")
 
@@ -474,8 +475,11 @@ struct SettingsView: View {
                     throw PairingError.material("pair-verify 后缺少隧道 PSK")
                 }
                 selfTestLines.append("TLS-PSK 连接隧道端口 \(port) …")
-                let tunnelStream = try await DeviceTransport.connect(port: port)
-                let tls = try await TLSPSKStream.handshake(over: tunnelStream, psk: psk)
+                let tls = try await DeviceTransport.connectWithHandshake(
+                    port: port,
+                    prepareLoopback: { await vpn.prepareLoopbackForFallback() }) { stream in
+                    try await TLSPSKStream.handshake(over: stream, psk: psk)
+                }
                 selfTestLines.append("TLS-PSK 握手成功\(tls.serverFinishedVerified ? "（Finished 已校验）" : "（Finished 不一致，已记录）")")
                 let info = try await CDTunnel.handshake(over: tls)
                 selfTestLines.append("CDTunnel 握手成功：本机 \(info.clientAddress)，服务端 \(info.serverAddress)，RSD 端口 \(info.serverRSDPort)，MTU \(info.mtu)")

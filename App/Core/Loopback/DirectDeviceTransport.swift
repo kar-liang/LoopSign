@@ -8,8 +8,12 @@ import Darwin
 /// 机制：双栈 socket 上用 IPv4-mapped IPv6 目的地址（::ffff:<本机接口 IPv4>），
 /// 绑 IPV6_BOUND_IF=lo0 绕过沙盒对本地端口的规则，源地址取本机接口地址，
 /// 使连接在本机投递到 lockdownd/remoted 的监听端口，不占 VPN 位。
-/// ldprobe 只证明了 lockdownd 62078 可达；环签控制通道走 49152，
-/// 同一配方能否打通 49152 是先决未知项，本版编包即验它，不通自动回环兜底。
+/// ldprobe 只证明了 lockdownd 62078 可达；环签控制通道走 49152。
+/// 0.4.1 真机结论：49152 直连 TCP 能通，但 remotepairingd 做本机来源检查，
+/// 控制通道握手即被重置（errno=54，Rejecting control channel connection
+/// originating from local machine）。故直连只作先行尝试，建连或握手任一
+/// 失败都回退回环重试一次（见 DeviceTransport），且回退后记住路线，
+/// 后续出站（隧道端口等）直接走回环，不再反复打直连。
 enum DirectDeviceTransport {
 
     /// 一个可作直连源/目的的本机 IPv4 接口。
@@ -97,17 +101,35 @@ enum DirectDeviceTransport {
         throw lastError
     }
 
-    /// 直连探针：能连上即关，只判可达（诊断用）。
+    /// 探针结果缓存（60s）：refresh 频繁调用时不反复打 49152，
+    /// 避免每次状态刷新都触发一次本机来源拒绝、刷日志。
+    private static let probeCacheLock = NSLock()
+    private static var probeCache: (at: Date, port: UInt16, reachable: Bool, detail: String)?
+
+    /// 直连探针：能连上即关，只判 TCP 可达（诊断用；TCP 通不代表握手能过，
+    /// 49152 的本机来源检查在握手阶段才重置）。结果缓存 60 秒。
     static func probe(port: UInt16, timeout: TimeInterval = 2.0) async -> (reachable: Bool, detail: String) {
+        probeCacheLock.lock()
+        if let cache = probeCache, cache.port == port,
+           Date().timeIntervalSince(cache.at) < 60 {
+            probeCacheLock.unlock()
+            return (cache.reachable, cache.detail)
+        }
+        probeCacheLock.unlock()
         let start = Date()
+        let result: (reachable: Bool, detail: String)
         do {
             let stream = try await connect(port: port, timeout: timeout)
             stream.close()
             let ms = Int(Date().timeIntervalSince(start) * 1000)
-            return (true, "已连通 · \(ms) ms")
+            result = (true, "已连通 · \(ms) ms")
         } catch {
-            return (false, error.localizedDescription)
+            result = (false, error.localizedDescription)
         }
+        probeCacheLock.lock()
+        probeCache = (Date(), port, result.reachable, result.detail)
+        probeCacheLock.unlock()
+        return result
     }
 
     private static func connect(candidate: InterfaceCandidate, port: UInt16,
@@ -278,11 +300,26 @@ final class FDByteStream: ByteStream, @unchecked Sendable {
     }
 }
 
-/// 设备出站连接入口（收敛点）：直连优先，失败回环兜底（10.7.0.1）。
+/// 设备出站连接入口（收敛点）：直连优先，建连或握手失败回环兜底（10.7.0.1）。
+///
+/// 0.4.2 回退逻辑（真机结论见文件头）：49152 直连 TCP 通但握手被
+/// remotepairingd 本机来源检查重置，只在建连失败时回退不够——握手失败
+/// 同样要回退回环重试一次；回环 VPN 未开时先经 prepareLoopback 拉起
+/// 内置 PacketTunnel 再重试。只回退一次，防无限重试。
+/// 路线粘性：一次回退成功/失败后记住回环路线，本进程后续出站
+/// （createListener 隧道端口等）直接走回环，避免直连先消耗掉
+/// 一次性 listener 再回退无路可走，也不再反复打直连刷重置日志。
 enum DeviceTransport {
     enum Route: String {
         case direct = "直连（免回环）"
         case loopback = "回环隧道"
+    }
+
+    /// 失败发生在哪一阶段（回退决策用）。
+    enum FailureStage {
+        case directConnect
+        case directHandshake
+        case loopback
     }
 
     /// 纯逻辑回退决策：直连可达走直连，否则回环。
@@ -290,12 +327,106 @@ enum DeviceTransport {
         directReachable ? .direct : .loopback
     }
 
-    static func connect(port: UInt16, timeout: TimeInterval = 10) async throws -> ByteStream {
+    /// 纯逻辑：直连建连/握手失败且尚未回退过才回退；回环阶段失败不再重试。
+    static func shouldFallback(stage: FailureStage, alreadyFellBack: Bool) -> Bool {
+        stage != .loopback && !alreadyFellBack
+    }
+
+    // MARK: - 路线记忆
+
+    private static let routeLock = NSLock()
+    private static var rememberedRoute: Route?
+
+    /// 本进程已定的路线（nil 表示尚未定，先试直连）。
+    static var preferredRoute: Route? {
+        routeLock.lock()
+        defer { routeLock.unlock() }
+        return rememberedRoute
+    }
+
+    static func remember(_ route: Route) {
+        routeLock.lock()
+        rememberedRoute = route
+        routeLock.unlock()
+    }
+
+    /// 仅测试用：清掉路线记忆。
+    static func resetRouteMemoryForTests() {
+        routeLock.lock()
+        rememberedRoute = nil
+        routeLock.unlock()
+    }
+
+    // MARK: - 连接入口
+
+    /// 只建连（无握手验证）：沿用已定路线；未定路线时直连优先、失败回环。
+    static func connect(port: UInt16, timeout: TimeInterval = 10,
+                        prepareLoopback: @escaping () async -> Void = {}) async throws -> ByteStream {
+        try await connectWithHandshake(port: port, timeout: timeout,
+                                       prepareLoopback: prepareLoopback) { $0 }
+    }
+
+    /// 建连 + 握手一体：直连握手失败（如 49152 本机来源重置）自动
+    /// 拉起回环并重试一次。handshake 拿到流后完成协议握手并返回结果对象；
+    /// 握手抛错时本函数负责关流。prepareLoopback 在回退走回环前调用
+    /// （回环 VPN 未开时拉起内置 PacketTunnel），默认不做事。
+    static func connectWithHandshake<T>(port: UInt16, timeout: TimeInterval = 10,
+                                        prepareLoopback: @escaping () async -> Void = {},
+                                        handshake: @escaping (ByteStream) async throws -> T) async throws -> T {
+        if preferredRoute == .loopback {
+            await prepareLoopback()
+            let stream = try await NWByteStream.connect(host: LoopbackConstants.gateway,
+                                                        port: port, timeout: timeout)
+            do {
+                return try await handshake(stream)
+            } catch {
+                stream.close()
+                throw error
+            }
+        }
+        return try await attemptWithFallback(
+            direct: { try await DirectDeviceTransport.connect(port: port) },
+            prepareLoopback: prepareLoopback,
+            loopback: {
+                try await NWByteStream.connect(host: LoopbackConstants.gateway,
+                                               port: port, timeout: timeout)
+            },
+            handshake: handshake)
+    }
+
+    /// 回退编排（注入式，便于单测）：直连建连/握手任一失败 → 记住回环路线 →
+    /// prepareLoopback → 回环建连+握手重试一次；回环再失败原样抛错，不再重试。
+    static func attemptWithFallback<T>(direct: () async throws -> ByteStream,
+                                       prepareLoopback: () async -> Void,
+                                       loopback: () async throws -> ByteStream,
+                                       handshake: (ByteStream) async throws -> T) async throws -> T {
+        var stage = FailureStage.directConnect
         do {
-            return try await DirectDeviceTransport.connect(port: port)
+            let stream = try await direct()
+            stage = .directHandshake
+            do {
+                let value = try await handshake(stream)
+                remember(.direct)
+                return value
+            } catch {
+                stream.close()
+                throw error
+            }
         } catch {
-            AppLog.warn("install", "直连不可用（\(error.localizedDescription)），回退回环 \(LoopbackConstants.gateway):\(port)")
-            return try await NWByteStream.connect(host: LoopbackConstants.gateway, port: port, timeout: timeout)
+            guard shouldFallback(stage: stage, alreadyFellBack: false) else { throw error }
+            let reason = stage == .directHandshake ? "直连握手失败" : "直连建连失败"
+            AppLog.warn("install", "\(reason)（\(error.localizedDescription)），回退回环重试一次")
+            remember(.loopback)
+            await prepareLoopback()
+            let stream = try await loopback()
+            do {
+                let value = try await handshake(stream)
+                AppLog.info("install", "回环重试成功，路线：回环隧道")
+                return value
+            } catch {
+                stream.close()
+                throw error
+            }
         }
     }
 }

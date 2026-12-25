@@ -37,9 +37,12 @@ final class RPPairingClient {
     }
 
     static func connect(host: String = LoopbackConstants.gateway,
-                        port: UInt16 = UInt16(clamping: LoopbackConstants.rsdPort)) async throws -> RPPairingClient {
+                        port: UInt16 = UInt16(clamping: LoopbackConstants.rsdPort),
+                        prepareLoopback: @escaping () async -> Void = {}) async throws -> RPPairingClient {
         // 默认本机链路：免回环直连优先（ldprobe 思路，见 DirectDeviceTransport），
-        // 直连建连或握手任一失败自动回退回环隧道；重连沿用成功的路线。
+        // 直连建连或握手任一失败自动回退回环隧道重试一次（0.4.2：49152 直连
+        // 握手被 remotepairingd 本机来源检查重置；回退前经 prepareLoopback
+        // 拉起内置 PacketTunnel）；重连沿用成功的路线。
         // 指定了非默认 host 时保持原行为，只走该 host。
         if host != LoopbackConstants.gateway {
             let stream = try await NWByteStream.connect(host: host, port: port)
@@ -48,21 +51,21 @@ final class RPPairingClient {
             try await client.handshake()
             return client
         }
-        do {
-            let stream = try await DirectDeviceTransport.connect(port: port)
+        let client = try await DeviceTransport.connectWithHandshake(
+            port: port, prepareLoopback: prepareLoopback) { stream in
             let client = RPPairingClient(stream: stream)
-            client.reconnectFactory = { try await DirectDeviceTransport.connect(port: port) }
             try await client.handshake()
-            AppLog.info("install", "控制通道路线：直连（免回环）")
             return client
-        } catch {
-            AppLog.warn("install", "直连控制通道失败（\(error.localizedDescription)），回退回环隧道")
         }
-        let stream = try await NWByteStream.connect(host: host, port: port)
-        let client = RPPairingClient(stream: stream)
-        client.reconnectFactory = { try await NWByteStream.connect(host: host, port: port) }
-        try await client.handshake()
-        AppLog.info("install", "控制通道路线：回环隧道")
+        if DeviceTransport.preferredRoute == .loopback {
+            client.reconnectFactory = {
+                try await NWByteStream.connect(host: host, port: port)
+            }
+            AppLog.info("install", "控制通道路线：回环隧道")
+        } else {
+            client.reconnectFactory = { try await DirectDeviceTransport.connect(port: port) }
+            AppLog.info("install", "控制通道路线：直连（免回环）")
+        }
         return client
     }
 
