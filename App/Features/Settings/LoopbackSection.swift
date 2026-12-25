@@ -92,9 +92,13 @@ struct LoopbackSection: View {
             GlassSectionHeader(title: "链路诊断", subtitle: "验证 10.7.0.1 是否能穿过回环隧道到达设备本机")
 
             diagnosticRow(title: "隧道状态", value: statusTitle, tint: statusTint)
-            diagnosticRow(title: "回环来源",
-                          value: vpn.source == .builtIn ? "内置回环" : (vpn.source == .external ? "外部隧道（LocalDevVPN 等）" : "未连接"),
+            diagnosticRow(title: "链路来源",
+                          value: vpn.source == .direct ? "直连（免回环）" : (vpn.source == .builtIn ? "内置回环" : (vpn.source == .external ? "外部隧道（LocalDevVPN 等）" : "未连接")),
                           tint: vpn.source == .none ? LSTheme.amber : LSTheme.mint)
+            if let detail = vpn.directProbeDetail {
+                diagnosticRow(title: "直连探测 49152", value: detail,
+                              tint: vpn.source == .direct ? LSTheme.mint : LSTheme.amber)
+            }
             diagnosticRow(title: "配对文件",
                           value: pairing.hasPairing ? "已导入（\(pairing.info?.kind == .remote ? "远程配对" : "旧版配对")）" : "未导入",
                           tint: pairing.hasPairing ? LSTheme.mint : LSTheme.amber)
@@ -137,7 +141,7 @@ struct LoopbackSection: View {
     private var principleCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             GlassSectionHeader(title: "工作原理")
-            stepRow(index: 1, title: "内置回环隧道", text: "点「开启内置回环」即可在本机建立 10.7.0.1 回环，只有发往 10.7.0.1 的流量进隧道，普通上网不受影响。签名不带 Network Extension 权限（如免费 Apple ID）时，可改用 LocalDevVPN 等外部回环作备选。")
+            stepRow(index: 1, title: "免回环直连优先", text: "连 Wi-Fi 或开个人热点时，App 直连本机设备服务，不占 VPN 位（思路参考 zhosix/ldprobe，独立实现）。直连不通自动回退内置回环（10.7.0.1）或外部 LocalDevVPN。")
             stepRow(index: 2, title: "设备服务访问", text: "App 连接 10.7.0.1:49152，请求到达设备本机的远程配对服务（RSD），完成配对验证后即可安装应用。")
             stepRow(index: 3, title: "免电脑续签", text: "后台任务在到期前通过隧道完成：刷新描述文件 → zsign 重签 → 覆盖安装，全程不需要电脑。隧道未开时只发提醒，不会标记续签失败。")
         }
@@ -179,7 +183,7 @@ struct LoopbackSection: View {
 
     private var statusTitle: String {
         switch vpn.status {
-        case .connected: return "隧道就绪"
+        case .connected: return vpn.source == .direct ? "直连就绪" : "隧道就绪"
         case .connecting, .reasserting: return "检测中"
         case .disconnecting: return "断开中"
         case .invalid: return "配置无效"
@@ -199,9 +203,11 @@ struct LoopbackSection: View {
     private var statusDetail: String {
         switch vpn.status {
         case .connected:
-            return vpn.source == .builtIn
-                ? "内置回环已连通，可以签名安装与自动续签。"
-                : "外部隧道已连通，可以签名安装与自动续签。"
+            switch vpn.source {
+            case .direct: return "免回环直连已连通，不占 VPN 位，可以签名安装与自动续签。"
+            case .builtIn: return "内置回环已连通，可以签名安装与自动续签。"
+            default: return "外部隧道已连通，可以签名安装与自动续签。"
+            }
         case .connecting, .reasserting:
             return "正在连接 / 探测 10.7.0.1:\(LoopbackConstants.rsdPort)…"
         case .disconnecting:

@@ -61,11 +61,11 @@ final class RSDInstallSession: @unchecked Sendable {
     /// C-8：createListener 返回后隧道监听可能尚未就绪，连接失败等 1s 重试一次。
     private static func connectTunnel(port: UInt16) async throws -> NWByteStream {
         do {
-            return try await NWByteStream.connect(host: LoopbackConstants.gateway, port: port)
+            return try await DeviceTransport.connect(port: port)
         } catch {
             AppLog.warn("install", "隧道端口首连失败（\(error.localizedDescription)），1s 后重试一次")
             try await Task.sleep(nanoseconds: 1_000_000_000)
-            return try await NWByteStream.connect(host: LoopbackConstants.gateway, port: port)
+            return try await DeviceTransport.connect(port: port)
         }
     }
 

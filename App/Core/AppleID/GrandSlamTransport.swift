@@ -89,13 +89,14 @@ extension AnisetteClientInfo {
             preserveSpelling: false)
     ]
 
-    /// 本次 apptokens 应尝试的变体：原始 Mac 身份只试原始宣称一次（不探针），
-    /// 非 Mac 身份按探针序列依次尝试。
+    /// 本次 apptokens 应尝试的变体（0.4.1 收敛）：原始 Mac 身份只试原始宣称一次
+    /// （original-mac）；非 Mac 身份只留分阶段宣称现行变体一个，不再多变体探针
+    /// （探针已坐实一致性检查，正式路线是 Mac ADI 后端）。
     var appTokenVariants: [AppTokenClaimVariant] {
         guard kind != "macos" else {
             return [AppTokenClaimVariant(name: "original-mac", info: self, preserveSpelling: false)]
         }
-        return Self.appTokenProbeVariants
+        return [Self.appTokenProbeVariants[0]]
     }
 }
 

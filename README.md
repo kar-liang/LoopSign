@@ -10,6 +10,7 @@ iOS 原生 SwiftUI 侧载签名工具：**Apple ID 免费签名（ID 签） + �
 | 模块 | 状态 | 说明 |
 | --- | --- | --- |
 | 云构建流水线 | ✅ 已跑通 | GitHub Actions `macos-26` → 未签名 IPA（含 NetworkExtension）；真实 zsign + OpenSSL 已编入并链接成功 |
+| 免回环直连（0.4.1 实验） | 🟡 待真机验证 | 直连本机设备服务优先、PacketTunnel 回环兜底；机制思路参考 zhosix/ldprobe（AGPL-3.0）与 SideKite 传输，独立实现未复制代码。ldprobe 只证明 lockdownd 62078 可达，49152 控制通道同配方是否打通待本版真机验证 |
 | 内置回环 VPN 扩展 | ✅ 实现完成 | `PacketTunnelProvider` 包反射（交换源/目的地址，参考 soci-art/3uFPSync-iOS，MIT）；外部 LocalDevVPN 可作备选 |
 | 回环管理 / 诊断 | ✅ 实现完成 | 内置回环一键启停、续签自动拉起、TCP 探测、RSD 握手自检 |
 | Liquid Glass UI | ✅ 实现完成 | 首页 / 回环 / 签名 / 设置 四个页面 |

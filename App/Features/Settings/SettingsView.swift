@@ -474,7 +474,7 @@ struct SettingsView: View {
                     throw PairingError.material("pair-verify 后缺少隧道 PSK")
                 }
                 selfTestLines.append("TLS-PSK 连接隧道端口 \(port) …")
-                let tunnelStream = try await NWByteStream.connect(host: LoopbackConstants.gateway, port: port)
+                let tunnelStream = try await DeviceTransport.connect(port: port)
                 let tls = try await TLSPSKStream.handshake(over: tunnelStream, psk: psk)
                 selfTestLines.append("TLS-PSK 握手成功\(tls.serverFinishedVerified ? "（Finished 已校验）" : "（Finished 不一致，已记录）")")
                 let info = try await CDTunnel.handshake(over: tls)
@@ -564,7 +564,7 @@ struct SettingsView: View {
             infoRow("回环网段", "\(LoopbackConstants.subnet)/24 → \(LoopbackConstants.gateway)")
             infoRow("RSD 端口", "\(LoopbackConstants.rsdPort)")
             infoRow("App Group", LoopbackConstants.appGroupID)
-            infoRow("回环隧道", vpn.status == .connected ? (vpn.source == .builtIn ? "就绪（内置）" : "就绪（外部）") : "未就绪")
+            infoRow("设备链路", vpn.status == .connected ? (vpn.source == .direct ? "就绪（直连）" : (vpn.source == .builtIn ? "就绪（内置回环）" : "就绪（外部）")) : "未就绪")
 
             Text("提示：续签与安装前请先开启内置回环（设置页一键开启）；签名不带 Network Extension 权限时改用 LocalDevVPN。环签通过 10.7.0.1 访问设备服务，隧道未开时只发提醒，不会标记续签失败。")
                 .font(.caption2)

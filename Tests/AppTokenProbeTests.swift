@@ -10,9 +10,11 @@ final class AppTokenProbeTests: XCTestCase {
         clientInfo: "<Mac15,7> <macOS;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
         userAgent: "akd/1.0 CFNetwork/808.1.4")
 
-    /// 非 Mac 身份的变体顺序与形态：现行 → macOS 拼写 → 旧机型 → 服务器 macos 形态。
+    /// 0.4.1 收敛：非 Mac 身份只留现行分阶段宣称变体一个，不再多变体探针；
+    /// 探针序列常量本身保留（形态校验），但不再被 appTokenVariants 选用。
     func testProbeVariantOrderAndShapes() {
-        let variants = windowsInfo.appTokenVariants
+        XCTAssertEqual(windowsInfo.appTokenVariants.map(\.name), ["mac15-mac-os-x"])
+        let variants = AnisetteClientInfo.appTokenProbeVariants
         XCTAssertEqual(variants.map(\.name),
                        ["mac15-mac-os-x", "mac15-macos-spelling",
                         "macbookpro13-legacy", "macbookpro16-server-macos"])
@@ -40,7 +42,7 @@ final class AppTokenProbeTests: XCTestCase {
     /// 成功即停：第二个变体成功后不再尝试后续变体。
     func testProbeStopsAtFirstSuccess() async throws {
         var attempted: [String] = []
-        let result = try await AppTokenProbe.run(variants: windowsInfo.appTokenVariants) { variant in
+        let result = try await AppTokenProbe.run(variants: AnisetteClientInfo.appTokenProbeVariants) { variant in
             attempted.append(variant.name)
             if variant.name == "mac15-macos-spelling" { return "token" }
             throw AppleAuthError.server(code: -22410, message: "probe")
@@ -53,7 +55,7 @@ final class AppTokenProbeTests: XCTestCase {
     func testProbeReturnsLastErrorWhenAllFail() async {
         var attempted: [String] = []
         do {
-            _ = try await AppTokenProbe.run(variants: windowsInfo.appTokenVariants) { variant -> String in
+            _ = try await AppTokenProbe.run(variants: AnisetteClientInfo.appTokenProbeVariants) { variant -> String in
                 attempted.append(variant.name)
                 throw AppleAuthError.server(code: attempted.count, message: variant.name)
             }

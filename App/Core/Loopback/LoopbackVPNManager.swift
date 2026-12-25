@@ -19,9 +19,9 @@ final class LoopbackVPNManager {
         var isConnected: Bool { self == .connected }
     }
 
-    /// 当前回环由谁提供（探测连通时判定）。
+    /// 当前设备链路由谁提供（探测连通时判定）：直连优先，回环兜底。
     enum Source {
-        case none, builtIn, external
+        case none, direct, builtIn, external
     }
 
     private(set) var status: TunnelStatus = .unknown
@@ -36,6 +36,8 @@ final class LoopbackVPNManager {
     private(set) var stats: LoopbackStats?
     private(set) var lastProbe: LoopbackProbeResult?
     private(set) var lastProbeAt: Date?
+    /// 直连探测详情（成功为耗时，失败为原因），诊断可见。
+    private(set) var directProbeDetail: String?
 
     private var manager: NETunnelProviderManager?
     private var probing = false
@@ -91,6 +93,16 @@ final class LoopbackVPNManager {
         probing = true
         await loadManager()
         if status != .connected { status = .connecting }
+        // 免回环直连优先：直连 49152 可达即就绪，不占 VPN 位。
+        let direct = await DirectDeviceTransport.probe(port: LoopbackConstants.rsdPort)
+        directProbeDetail = direct.detail
+        if direct.reachable {
+            status = .connected
+            source = .direct
+            lastError = nil
+            probing = false
+            return
+        }
         let result = await LoopbackDiagnostics.probe()
         lastProbe = result
         lastProbeAt = Date()
@@ -102,7 +114,7 @@ final class LoopbackVPNManager {
             status = .disconnected
             source = .none
             if lastError == nil {
-                lastError = "回环未就绪：点「开启内置回环」，或先连接 LocalDevVPN（备选）再检测。"
+                lastError = "直连与回环均未就绪（直连：\(direct.detail)）：连 Wi-Fi 或开个人热点后检测，或点「开启内置回环」/连接 LocalDevVPN 再检测。"
             }
         }
         probing = false
