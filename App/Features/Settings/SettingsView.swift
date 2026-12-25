@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var pairingMessage: String?
     @State private var anisetteMessage: String?
     @State private var isTestingAnisette = false
+    @State private var showClearProvisioningConfirm = false
     @State private var selfTestLines: [String] = []
     @State private var isRunningSelfTest = false
     @State private var pairingPin: String?
@@ -24,7 +25,7 @@ struct SettingsView: View {
             ScrollView {
                 VStack(spacing: LSTheme.stackSpacing) {
                     header
-                    settingsRow(title: "账号与回环", subtitle: "Apple ID 登录、团队与外部隧道状态",
+                    settingsRow(title: "账号与回环", subtitle: "Apple ID 登录、团队与回环隧道状态",
                                 systemImage: "person.crop.circle", tint: LSTheme.indigo) {
                         accountPage
                     }
@@ -155,8 +156,24 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             GlassSectionHeader(title: "续签偏好")
             settingToggle(title: "自动续签",
-                          subtitle: "到期前 36 小时自动刷新描述文件并重签",
+                          subtitle: "到期前 \(RenewalPolicy.leadLabel(hours: store.settings.renewalLeadHours))自动刷新描述文件并重签",
                           isOn: Binding(get: { store.settings.autoRenewEnabled }, set: { store.settings.autoRenewEnabled = $0 }))
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("自动续签提前量").font(.subheadline.weight(.medium))
+                    Text("改大后，下次后台检查即可能续签").font(.caption2).foregroundStyle(Color.lsSecondaryText)
+                }
+                Spacer()
+                Picker("自动续签提前量", selection: Binding(
+                    get: { RenewalPolicy.normalizedLeadHours(store.settings.renewalLeadHours) },
+                    set: { store.settings.renewalLeadHours = $0; model.scheduler.scheduleNext() })) {
+                    ForEach(RenewalPolicy.leadOptionsHours, id: \.self) { hours in
+                        Text(RenewalPolicy.leadLabel(hours: hours)).tag(hours)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+            }
             settingToggle(title: "隧道就绪后立即检查",
                           subtitle: "隧道就绪后马上执行一轮到期续签",
                           isOn: Binding(get: { store.settings.renewOnLoopbackConnect }, set: { store.settings.renewOnLoopbackConnect = $0 }))
@@ -239,7 +256,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             GlassSectionHeader(title: "Anisette", subtitle: "Apple 登录风控数据；远程 v3 本机配给")
 
-            TextField("https://ani.jkcoxson.com",
+            TextField("留空使用默认顺序",
                       text: Binding(get: { store.settings.anisetteServerURL }, set: { store.settings.anisetteServerURL = $0 }))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -248,7 +265,7 @@ struct SettingsView: View {
                 .padding(12)
                 .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-            Text("留空使用默认服务 \(LoopbackConstants.defaultAnisetteServer)，失败时自动回退 \(LoopbackConstants.fallbackAnisetteServer)。v3 配给在本机生成独立 identifier，邮箱与密码不会发给 anisette 服务器。旧 v1 共享身份服务已被 Apple 拒绝，不再使用。")
+            Text("填了只用这一台，不再回退；留空按默认顺序回退：\(LoopbackConstants.defaultAnisetteServers.joined(separator: " → "))。改动立即生效，无需重启。v3 配给在本机生成独立 identifier，邮箱与密码不会发给 anisette 服务器。旧 v1 共享身份服务已被 Apple 拒绝，不再使用。")
                 .font(.caption2)
                 .foregroundStyle(Color.lsSecondaryText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -272,9 +289,24 @@ struct SettingsView: View {
                         isEnabled: !isTestingAnisette) {
                 runAnisetteTest()
             }
+
+            GlassButton(title: "清除配给状态",
+                        systemImage: "trash",
+                        isEnabled: !isTestingAnisette) {
+                showClearProvisioningConfirm = true
+            }
         }
         .padding(LSTheme.cardPadding)
         .glassCard(cornerRadius: LSTheme.cornerL)
+        .alert("清除配给状态？", isPresented: $showClearProvisioningConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("清除", role: .destructive) {
+                anisette.clearProvisioningState()
+                anisetteMessage = "配给状态已清除，下次登录将用新 identifier 重新配给。"
+            }
+        } message: {
+            Text("将删除钥匙串中的 v3 配给状态（identifier 与 adi_pb）。下次登录会生成新 identifier 并重新配给，相当于换一台新设备登录。仅在登录持续失败（如 -22410）时使用。")
+        }
     }
 
     private func runAnisetteTest() {
@@ -324,7 +356,7 @@ struct SettingsView: View {
                     pairingMessage = "配对文件已移除。"
                 }
             } else {
-                Text("尚未导入配对文件。导入后才能通过外部隧道访问设备安装服务。")
+                Text("尚未导入配对文件。导入后才能通过回环隧道访问设备安装服务。")
                     .font(.caption)
                     .foregroundStyle(Color.lsSecondaryText)
             }
@@ -369,8 +401,8 @@ struct SettingsView: View {
             GlassSectionHeader(title: "安装链路自检", subtitle: "本机配对 → 配对验证 → 隧道 → RSD 服务发现（M2e）")
 
             Text(vpn.status == .connected
-                 ? "外部隧道就绪。可以开始本机配对或配对验证。"
-                 : "先打开 LocalDevVPN 等外部隧道，隧道就绪后再自检。")
+                 ? "回环隧道就绪。可以开始本机配对或配对验证。"
+                 : "先开启内置回环（或连接 LocalDevVPN），隧道就绪后再自检。")
                 .font(.caption)
                 .foregroundStyle(Color.lsSecondaryText)
 
@@ -432,7 +464,8 @@ struct SettingsView: View {
                 }
 
                 selfTestLines.append("连接 \(LoopbackConstants.gateway):\(LoopbackConstants.rsdPort) …")
-                let client = try await RPPairingClient.connect()
+                let client = try await RPPairingClient.connect(
+                    prepareLoopback: { await vpn.prepareLoopbackForFallback() })
                 defer { client.close() }
                 selfTestLines.append("握手成功")
 
@@ -458,8 +491,11 @@ struct SettingsView: View {
                     throw PairingError.material("pair-verify 后缺少隧道 PSK")
                 }
                 selfTestLines.append("TLS-PSK 连接隧道端口 \(port) …")
-                let tunnelStream = try await NWByteStream.connect(host: LoopbackConstants.gateway, port: port)
-                let tls = try await TLSPSKStream.handshake(over: tunnelStream, psk: psk)
+                let tls = try await DeviceTransport.connectWithHandshake(
+                    port: port,
+                    prepareLoopback: { await vpn.prepareLoopbackForFallback() }) { stream in
+                    try await TLSPSKStream.handshake(over: stream, psk: psk)
+                }
                 selfTestLines.append("TLS-PSK 握手成功\(tls.serverFinishedVerified ? "（Finished 已校验）" : "（Finished 不一致，已记录）")")
                 let info = try await CDTunnel.handshake(over: tls)
                 selfTestLines.append("CDTunnel 握手成功：本机 \(info.clientAddress)，服务端 \(info.serverAddress)，RSD 端口 \(info.serverRSDPort)，MTU \(info.mtu)")
@@ -548,9 +584,9 @@ struct SettingsView: View {
             infoRow("回环网段", "\(LoopbackConstants.subnet)/24 → \(LoopbackConstants.gateway)")
             infoRow("RSD 端口", "\(LoopbackConstants.rsdPort)")
             infoRow("App Group", LoopbackConstants.appGroupID)
-            infoRow("外部隧道", vpn.status == .connected ? "就绪" : "未就绪（LocalDevVPN / StosVPN）")
+            infoRow("设备链路", vpn.status == .connected ? (vpn.source == .direct ? "就绪（直连）" : (vpn.source == .builtIn ? "就绪（内置回环）" : "就绪（外部）")) : "未就绪")
 
-            Text("提示：环签不内置 VPN。续签与安装前请先连接 LocalDevVPN（或 StosVPN），环签会通过 10.7.0.1 访问设备服务；隧道未开时只发提醒，不会标记续签失败。")
+            Text("提示：续签与安装前请先开启内置回环（设置页一键开启）；签名不带 Network Extension 权限时改用 LocalDevVPN。环签通过 10.7.0.1 访问设备服务，隧道未开时只发提醒，不会标记续签失败。")
                 .font(.caption2)
                 .foregroundStyle(Color.lsSecondaryText)
                 .fixedSize(horizontal: false, vertical: true)

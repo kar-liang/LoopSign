@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 云构建：生成 Xcode 工程并编译未签名 IPA（无内置 VPN 扩展，隧道由外部软件提供）。
+# 云构建：生成 Xcode 工程并编译未签名 IPA（含内置回环 PacketTunnel 扩展）。
 # 产出：build/LoopSign-unsigned.ipa
 set -euo pipefail
 python3 scripts/make_icon.py
@@ -38,6 +38,15 @@ if [ ! -d "$APP" ]; then
   echo "找不到构建产物：$APP" >&2
   exit 1
 fi
+
+# 内置回环扩展必须随包嵌入（校验放这里：CI 的 cloud-build.yml 直接跑本脚本）
+APPEX="$APP/PlugIns/LoopbackTunnel.appex"
+if [ ! -x "$APPEX/LoopbackTunnel" ]; then
+  echo "找不到内置回环扩展：$APPEX" >&2
+  exit 1
+fi
+/usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$APPEX/Info.plist" \
+  | grep -q "com.apple.networkextension.packet-tunnel"
 
 echo "==> 打包未签名 IPA"
 rm -rf build/ipa build/LoopSign-unsigned.ipa

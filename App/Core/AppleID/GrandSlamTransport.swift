@@ -33,6 +33,88 @@ struct AnisetteClientInfo: Codable, Equatable, Sendable {
     static func normalizedForApple(_ raw: String) -> String {
         raw.replacingOccurrences(of: "<macOS;", with: "<Mac OS X;")
     }
+
+    /// apptokens / 开发者服务阶段宣称的 Mac 身份（与 URL bag 谎报的 client-info 同一份）。
+    static let macClaimClientInfo = "<Mac15,7> <Mac OS X;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+    static let macClaimUserAgent = "akd/1.0 CFNetwork/808.1.4"
+
+    /// 分阶段宣称：init / complete / 双重认证保持 anisette 原始身份（windows/android 均可过 GSA），
+    /// 但 apptokens 阶段 Apple 做 Xcode 令牌策略检查，非 Mac 身份不发 com.apple.gs.xcode.auth
+    /// 令牌（ec=-80046），后续开发者服务同样要宣称 Mac。原始身份已是 Mac 时原样返回；
+    /// anisette 头与 identifier 不在此处，始终不变。
+    var forXcodeTokenStage: AnisetteClientInfo {
+        guard kind != "macos" else { return self }
+        return AnisetteClientInfo(clientInfo: Self.macClaimClientInfo,
+                                  userAgent: Self.macClaimUserAgent)
+    }
+}
+
+/// apptokens 同会话宣称变体探针：改宣称 Mac 后 ec=-80046 消失但报 ec=-22410，
+/// 嫌疑是平台与 ADI 一致性检查。同一次登录内依次试不同 Mac 宣称形态，
+/// 只改 X-MMe-Client-Info / User-Agent 成对宣称，anisette 头、identifier、CPD 不变；
+/// 成功即停，全部失败返回最后一个错误。原始身份已是 Mac 时不探针，行为不变。
+struct AppTokenClaimVariant: Equatable, Sendable {
+    var name: String
+    var info: AnisetteClientInfo
+    /// true 时 client-info 原样发送，不做 `<macOS;` → `<Mac OS X;` 归一
+    /// （探针要判别的正是拼写本身，归一会把变体抹掉）。
+    var preserveSpelling: Bool
+}
+
+extension AnisetteClientInfo {
+    /// 非 Mac 原始身份的探针变体序列（顺序即尝试顺序）。
+    static let appTokenProbeVariants: [AppTokenClaimVariant] = [
+        AppTokenClaimVariant(
+            name: "mac15-mac-os-x",
+            info: AnisetteClientInfo(clientInfo: macClaimClientInfo,
+                                     userAgent: macClaimUserAgent),
+            preserveSpelling: false),
+        AppTokenClaimVariant(
+            name: "mac15-macos-spelling",
+            info: AnisetteClientInfo(
+                clientInfo: "<Mac15,7> <macOS;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
+                userAgent: macClaimUserAgent),
+            preserveSpelling: true),
+        AppTokenClaimVariant(
+            name: "macbookpro13-legacy",
+            info: AnisetteClientInfo(
+                clientInfo: "<MacBookPro13,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
+                userAgent: "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0"),
+            preserveSpelling: false),
+        AppTokenClaimVariant(
+            name: "macbookpro16-server-macos",
+            info: AnisetteClientInfo(
+                clientInfo: "<MacBookPro16,2> <Mac OS X;26.7.1;25G241> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
+                userAgent: macClaimUserAgent),
+            preserveSpelling: false)
+    ]
+
+    /// 本次 apptokens 应尝试的变体（0.4.1 收敛）：原始 Mac 身份只试原始宣称一次
+    /// （original-mac）；非 Mac 身份只留分阶段宣称现行变体一个，不再多变体探针
+    /// （探针已坐实一致性检查，正式路线是 Mac ADI 后端）。
+    var appTokenVariants: [AppTokenClaimVariant] {
+        guard kind != "macos" else {
+            return [AppTokenClaimVariant(name: "original-mac", info: self, preserveSpelling: false)]
+        }
+        return [Self.appTokenProbeVariants[0]]
+    }
+}
+
+enum AppTokenProbe {
+    /// 依次尝试变体，成功即停；全部失败抛最后一个错误。
+    /// attempt 抛错即视为该变体失败（调用方负责区分可继续/不可继续的错误并记录 ec）。
+    static func run<T>(variants: [AppTokenClaimVariant],
+                       attempt: (AppTokenClaimVariant) async throws -> T) async throws -> T {
+        var lastError: Error?
+        for variant in variants {
+            do {
+                return try await attempt(variant)
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? AppleAuthError.protocolError("apptokens 无可用宣称变体。")
+    }
 }
 
 /// GrandSlam 传输层：URL bag 拉取与 plist 请求封装（对齐 isideload 的 GrandSlam 客户端）。
@@ -46,7 +128,7 @@ enum GrandSlamTransport {
     static let appInfo = "com.apple.gs.xcode.auth"
     static let fallbackGsServiceURL = "https://gsa.apple.com/grandslam/GsService2"
     private static let urlBagURL = "https://gsa.apple.com/grandslam/GsService2/lookup"
-    private static let urlBagClientInfo = "<Mac15,7> <Mac OS X;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+    private static let urlBagClientInfo = AnisetteClientInfo.macClaimClientInfo
 
     private static let bagCache = URLBagCache()
 
@@ -104,6 +186,7 @@ enum GrandSlamTransport {
                           wrap: Bool,
                           emptyHeader: Bool = false,
                           clientInfo: AnisetteClientInfo,
+                          normalizeClientInfo: Bool = true,
                           extraHeaders: [String: String] = [:]) async throws -> [String: Any] {
         guard let endpoint = URL(string: url) else {
             throw AppleAuthError.network("无效地址 \(url)")
@@ -111,7 +194,7 @@ enum GrandSlamTransport {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.timeoutInterval = 30
-        applyBaseHeaders(to: &request, clientInfo: clientInfo)
+        applyBaseHeaders(to: &request, clientInfo: clientInfo, normalizeClientInfo: normalizeClientInfo)
         for (key, value) in extraHeaders where !value.isEmpty {
             request.setValue(value, forHTTPHeaderField: key)
         }
@@ -140,10 +223,14 @@ enum GrandSlamTransport {
         return decoded
     }
 
-    static func applyBaseHeaders(to request: inout URLRequest, clientInfo: AnisetteClientInfo) {
+    static func applyBaseHeaders(to request: inout URLRequest,
+                                 clientInfo: AnisetteClientInfo,
+                                 normalizeClientInfo: Bool = true) {
         request.setValue("text/x-xml-plist", forHTTPHeaderField: "Content-Type")
         request.setValue("text/x-xml-plist", forHTTPHeaderField: "Accept")
-        request.setValue(clientInfo.normalizedForApple, forHTTPHeaderField: "X-Mme-Client-Info")
+        // 探针变体 preserveSpelling 时原样发送（判别拼写本身）；其余走归一。
+        request.setValue(normalizeClientInfo ? clientInfo.normalizedForApple : clientInfo.clientInfo,
+                         forHTTPHeaderField: "X-Mme-Client-Info")
         request.setValue(clientInfo.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(xcodeVersion, forHTTPHeaderField: "X-Xcode-Version")
         request.setValue(appInfo, forHTTPHeaderField: "X-Apple-App-Info")

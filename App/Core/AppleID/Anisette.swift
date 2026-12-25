@@ -64,24 +64,27 @@ final class AnisetteVault {
     private let fileURL = SharedContainer.fileURL(LoopbackConstants.anisetteVaultFileName)
     private let serverDefaultsKey = "anisette.serverURL"
     private var provider: AnisetteV3Provider?
+    /// 缓存 provider 时的服务器列表；设置变更导致列表变化时重建 provider，
+    /// 否则 App 运行中改服务器不生效。
+    private var providerServers: [String] = []
 
     init() {
         load()
     }
 
-    /// 当前生效的服务器列表：用户配置（优先）+ 官方回退，强制 https，最多 2 个参与单次登录。
+    /// 当前生效的服务器列表：用户填了就只用那一台（不追加默认回退，
+    /// 避免回退到其他身份的服务器搅乱判别）；留空按默认顺序回退。
     var servers: [String] {
-        var list: [String] = []
-        let configured = (SharedContainer.defaults.string(forKey: serverDefaultsKey) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !configured.isEmpty {
-            list.append(Self.normalizedServer(configured))
+        Self.serverList(configured: SharedContainer.defaults.string(forKey: serverDefaultsKey) ?? "")
+    }
+
+    /// 纯逻辑：由配置值算生效服务器列表（供单测）。
+    nonisolated static func serverList(configured: String) -> [String] {
+        let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return LoopbackConstants.defaultAnisetteServers.map(normalizedServer)
         }
-        for fallback in [LoopbackConstants.defaultAnisetteServer, LoopbackConstants.fallbackAnisetteServer, LoopbackConstants.extraAnisetteServer] {
-            let normalized = Self.normalizedServer(fallback)
-            if !list.contains(normalized) { list.append(normalized) }
-        }
-        return list
+        return [normalizedServer(trimmed)]
     }
 
     func load() {
@@ -135,6 +138,20 @@ final class AnisetteVault {
         }
     }
 
+    /// 手动清除配给状态（设置页入口，用户确认后调用）：删钥匙串 v3-state、
+    /// 失效缓存 provider 与头缓存，下次登录用新 identifier 重新配给。
+    /// 不自动触发、不改默认行为；日志只记旧 identifier 指纹。
+    func clearProvisioningState() {
+        let fingerprint = AnisetteV3Provider.clearPersistedState()
+        provider = nil
+        providerServers = []
+        latest = nil
+        isProvisioned = false
+        lastError = nil
+        try? FileManager.default.removeItem(at: fileURL)
+        AppLog.info("anisette", "已清除配给状态（旧 identifier 指纹 \(fingerprint ?? "无")），下次登录重新配给")
+    }
+
     /// 外部（如扩展/调试）写入的 anisette 快照。
     func ingest(_ headers: AnisetteHeaders) {
         latest = headers
@@ -142,9 +159,13 @@ final class AnisetteVault {
     }
 
     private func v3Provider() -> AnisetteV3Provider {
-        if let provider { return provider }
-        let created = AnisetteV3Provider(servers: servers)
+        let currentServers = servers
+        if let provider, providerServers == currentServers { return provider }
+        let configured = SharedContainer.defaults.string(forKey: serverDefaultsKey) ?? ""
+        AppLog.info("anisette", "生效服务器列表：\(currentServers.joined(separator: ", "))（配置值：\(configured.isEmpty ? "留空" : configured)）")
+        let created = AnisetteV3Provider(servers: currentServers)
         provider = created
+        providerServers = currentServers
         return created
     }
 

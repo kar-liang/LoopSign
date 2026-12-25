@@ -27,8 +27,9 @@ final class RSDInstallSession: @unchecked Sendable {
 
     /// 建立会话并完成 RSD 服务发现。任一步失败都关闭已建部分后抛错，
     /// 错误原样上抛（分类映射在 IdeviceInstaller）。
-    static func connect(material: RpPairingMaterial) async throws -> RSDInstallSession {
-        let control = try await RPPairingClient.connect()
+    static func connect(material: RpPairingMaterial,
+                        prepareLoopback: @escaping () async -> Void = {}) async throws -> RSDInstallSession {
+        let control = try await RPPairingClient.connect(prepareLoopback: prepareLoopback)
         var tls: TLSPSKStream?
         do {
             try await control.pairVerify(material: material)
@@ -38,8 +39,8 @@ final class RSDInstallSession: @unchecked Sendable {
             guard let psk = control.encryptionKey else {
                 throw RPPairingClient.ClientError.badResponse("pair-verify 后缺少隧道 PSK")
             }
-            let tunnelStream = try await connectTunnel(port: listenerPort)
-            let tlsStream = try await TLSPSKStream.handshake(over: tunnelStream, psk: psk)
+            let tlsStream = try await connectTunnel(port: listenerPort, psk: psk,
+                                                    prepareLoopback: prepareLoopback)
             tls = tlsStream
             let info = try await CDTunnel.handshake(over: tlsStream)
             AppLog.info("install", "安装会话：CDTunnel 成功，本机 \(info.clientAddress)，服务端 \(info.serverAddress)，RSD 端口 \(info.serverRSDPort)，MTU \(info.mtu)")
@@ -58,14 +59,24 @@ final class RSDInstallSession: @unchecked Sendable {
         }
     }
 
-    /// C-8：createListener 返回后隧道监听可能尚未就绪，连接失败等 1s 重试一次。
-    private static func connectTunnel(port: UInt16) async throws -> NWByteStream {
+    /// 隧道端口建连 + TLS-PSK 握手一体（0.4.2）：直连握手失败自动回退
+    /// 回环重试一次（路线已定回环时直接走回环，不消耗一次性 listener）。
+    /// C-8：createListener 返回后隧道监听可能尚未就绪，整体失败等 1s 再试一次；
+    /// 仍失败由 IdeviceInstaller 重建会话（新 createListener）兜底。
+    private static func connectTunnel(port: UInt16, psk: Data,
+                                      prepareLoopback: @escaping () async -> Void) async throws -> TLSPSKStream {
         do {
-            return try await NWByteStream.connect(host: LoopbackConstants.gateway, port: port)
+            return try await DeviceTransport.connectWithHandshake(
+                port: port, prepareLoopback: prepareLoopback) { stream in
+                try await TLSPSKStream.handshake(over: stream, psk: psk)
+            }
         } catch {
             AppLog.warn("install", "隧道端口首连失败（\(error.localizedDescription)），1s 后重试一次")
             try await Task.sleep(nanoseconds: 1_000_000_000)
-            return try await NWByteStream.connect(host: LoopbackConstants.gateway, port: port)
+            return try await DeviceTransport.connectWithHandshake(
+                port: port, prepareLoopback: prepareLoopback) { stream in
+                try await TLSPSKStream.handshake(over: stream, psk: psk)
+            }
         }
     }
 

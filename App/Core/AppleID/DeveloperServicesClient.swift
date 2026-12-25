@@ -329,7 +329,14 @@ actor DeveloperServicesClient {
             "X-Apple-I-TimeZone": TimeZone.current.abbreviation() ?? "GMT"
         ]
         if !headers.localUserID.isEmpty { values["X-Apple-I-MD-LU"] = headers.localUserID }
-        if let clientInfo = headers.clientInfo, !clientInfo.isEmpty { values["X-MMe-Client-Info"] = AnisetteClientInfo.normalizedForApple(clientInfo) }
+        if let clientInfo = headers.clientInfo, !clientInfo.isEmpty {
+            // 分阶段宣称：开发者服务与 apptokens 一致宣称 Mac（非 Mac 身份不发 Xcode 令牌，
+            // 后续服务也要 Mac 宣称）；anisette 头与 identifier 不变，原始 Mac 身份行为不变。
+            let stageInfo = AnisetteClientInfo(clientInfo: clientInfo,
+                                               userAgent: headers.userAgent ?? "").forXcodeTokenStage
+            values["X-MMe-Client-Info"] = stageInfo.normalizedForApple
+            values["User-Agent"] = stageInfo.userAgent
+        }
         for (key, value) in values where !value.isEmpty {
             request.setValue(value, forHTTPHeaderField: key)
         }

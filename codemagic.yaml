@@ -60,7 +60,8 @@ workflows:
           APP="build/verify/Payload/LoopSign.app"
           nm "$APP/LoopSign" > /tmp/symbols.txt
           grep -q "LSZSignRun" /tmp/symbols.txt
-          test ! -d "$APP/PlugIns/LoopSignLoopback.appex"
+          test -d "$APP/PlugIns/LoopbackTunnel.appex"
+          test -x "$APP/PlugIns/LoopbackTunnel.appex/LoopbackTunnel"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist"
           (cd build && shasum -a 256 LoopSign-unsigned.ipa > LoopSign-unsigned.ipa.sha256)
