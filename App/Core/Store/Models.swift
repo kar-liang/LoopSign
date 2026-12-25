@@ -24,6 +24,24 @@ enum RenewalPolicy {
     }
     /// 后台最短检查间隔。
     static let checkInterval: TimeInterval = 6 * 3600
+    /// 已有待续签记录时 BGAppRefresh 的 earliest 提前量（15 分钟）：
+    /// 原先写死 6 小时，已到期也要等满 6 小时才可能被 refresh 唤醒，太迟。
+    static let dueRefreshInterval: TimeInterval = 15 * 60
+
+    /// BGProcessing earliest：按最近续签窗口，已到期则 1 分钟后。
+    static func processingEarliest(now: Date, nextRenewalDate: Date?) -> Date {
+        let next = nextRenewalDate ?? now.addingTimeInterval(checkInterval)
+        return max(next, now.addingTimeInterval(60))
+    }
+
+    /// BGAppRefresh earliest：无记录保持 6 小时例行检查；窗口在 6 小时内则对齐窗口；
+    /// 已到期/待续签则提前到 15 分钟后，给系统尽快唤醒的机会。
+    static func refreshEarliest(now: Date, nextRenewalDate: Date?) -> Date {
+        let routine = now.addingTimeInterval(checkInterval)
+        guard let next = nextRenewalDate else { return routine }
+        if next <= now { return now.addingTimeInterval(dueRefreshInterval) }
+        return min(next, routine)
+    }
     /// 免费 Apple ID 开发描述文件有效期。
     static let freeProfileLifetime: TimeInterval = 7 * 24 * 3600
     /// 剩余不足该时长时发本地提醒。
