@@ -156,8 +156,24 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             GlassSectionHeader(title: "续签偏好")
             settingToggle(title: "自动续签",
-                          subtitle: "到期前 36 小时自动刷新描述文件并重签",
+                          subtitle: "到期前 \(RenewalPolicy.leadLabel(hours: store.settings.renewalLeadHours))自动刷新描述文件并重签",
                           isOn: Binding(get: { store.settings.autoRenewEnabled }, set: { store.settings.autoRenewEnabled = $0 }))
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("自动续签提前量").font(.subheadline.weight(.medium))
+                    Text("改大后，下次后台检查即可能续签").font(.caption2).foregroundStyle(Color.lsSecondaryText)
+                }
+                Spacer()
+                Picker("自动续签提前量", selection: Binding(
+                    get: { RenewalPolicy.normalizedLeadHours(store.settings.renewalLeadHours) },
+                    set: { store.settings.renewalLeadHours = $0; model.scheduler.scheduleNext() })) {
+                    ForEach(RenewalPolicy.leadOptionsHours, id: \.self) { hours in
+                        Text(RenewalPolicy.leadLabel(hours: hours)).tag(hours)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+            }
             settingToggle(title: "隧道就绪后立即检查",
                           subtitle: "隧道就绪后马上执行一轮到期续签",
                           isOn: Binding(get: { store.settings.renewOnLoopbackConnect }, set: { store.settings.renewOnLoopbackConnect = $0 }))

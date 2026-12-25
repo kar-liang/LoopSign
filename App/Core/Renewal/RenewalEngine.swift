@@ -59,7 +59,7 @@ final class RenewalEngine {
             lastRunAt = Date()
             return
         }
-        let due = store.records.filter { $0.autoRenew && (force || $0.nextRenewalAt <= Date()) }
+        let due = store.records.filter { $0.autoRenew && (force || $0.nextRenewalAt(leadHours: store.settings.renewalLeadHours) <= Date()) }
         guard !due.isEmpty else {
             lastRunAt = Date()
             return

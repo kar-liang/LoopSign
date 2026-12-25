@@ -71,11 +71,11 @@ final class AppStore {
     }
 
     var dueRecords: [SignedAppRecord] {
-        records.filter { $0.autoRenew && $0.nextRenewalAt <= Date() }
+        records.filter { $0.autoRenew && $0.nextRenewalAt(leadHours: settings.renewalLeadHours) <= Date() }
     }
 
     var nextRenewalDate: Date? {
-        records.filter(\.autoRenew).map(\.nextRenewalAt).min()
+        records.filter(\.autoRenew).map { $0.nextRenewalAt(leadHours: settings.renewalLeadHours) }.min()
     }
 
     // MARK: - Persistence
@@ -99,6 +99,7 @@ final class AppStore {
     /// 把需要跨模块读取的设置同步到共享 UserDefaults（AnisetteVault 直接读这里）。
     private func syncSharedDefaults() {
         SharedContainer.defaults.set(settings.anisetteServerURL, forKey: "anisette.serverURL")
+        SharedContainer.defaults.set(settings.renewalLeadHours, forKey: "renewal.leadHours")
     }
 
     private func persistEvents() {

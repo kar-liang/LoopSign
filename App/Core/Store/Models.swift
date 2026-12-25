@@ -2,8 +2,26 @@ import Foundation
 
 /// 续签策略常量。
 enum RenewalPolicy {
+    /// 默认提前量（小时）：保持原写死 36 小时行为不变。
+    static let defaultLeadHours = 36
+    /// 可选提前量（小时）：默认 36 小时，另可选到期前 1–6 天。
+    static let leadOptionsHours = [36, 24, 48, 72, 96, 120, 144]
     /// 到期前多久开始续签（免费 Apple ID 描述文件 7 天有效）。
-    static let leadTime: TimeInterval = 36 * 3600
+    static let leadTime: TimeInterval = TimeInterval(defaultLeadHours) * 3600
+
+    /// 非法/旧值回退默认档。
+    static func normalizedLeadHours(_ hours: Int) -> Int {
+        leadOptionsHours.contains(hours) ? hours : defaultLeadHours
+    }
+
+    static func leadTime(hours: Int) -> TimeInterval {
+        TimeInterval(normalizedLeadHours(hours)) * 3600
+    }
+
+    static func leadLabel(hours: Int) -> String {
+        let h = normalizedLeadHours(hours)
+        return h == defaultLeadHours ? "36 小时（默认）" : "\(h / 24) 天"
+    }
     /// 后台最短检查间隔。
     static let checkInterval: TimeInterval = 6 * 3600
     /// 免费 Apple ID 开发描述文件有效期。
@@ -38,7 +56,11 @@ struct SignedAppRecord: Codable, Identifiable, Hashable {
     var signSettings: ProjectSignSettings? = nil
 
     var nextRenewalAt: Date {
-        profileExpiresAt.addingTimeInterval(-RenewalPolicy.leadTime)
+        nextRenewalAt(leadHours: RenewalPolicy.defaultLeadHours)
+    }
+
+    func nextRenewalAt(leadHours: Int) -> Date {
+        profileExpiresAt.addingTimeInterval(-RenewalPolicy.leadTime(hours: leadHours))
     }
 
     var remaining: TimeInterval {
@@ -66,6 +88,8 @@ struct SignedAppRecord: Codable, Identifiable, Hashable {
 /// 全局设置。
 struct AppSettings: Codable, Equatable {
     var autoRenewEnabled: Bool = true
+    /// 自动续签提前量（小时），可选值见 RenewalPolicy.leadOptionsHours。
+    var renewalLeadHours: Int = RenewalPolicy.defaultLeadHours
     /// 回环隧道连上后立即检查一次到期情况。
     var renewOnLoopbackConnect: Bool = true
     var allowCellularRenewal: Bool = true
@@ -74,6 +98,19 @@ struct AppSettings: Codable, Equatable {
     var anisetteServerURL: String = ""
     /// 可选：优先使用的 Team ID。
     var preferredTeamID: String = ""
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        autoRenewEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoRenewEnabled) ?? true
+        renewalLeadHours = RenewalPolicy.normalizedLeadHours(
+            try c.decodeIfPresent(Int.self, forKey: .renewalLeadHours) ?? RenewalPolicy.defaultLeadHours)
+        renewOnLoopbackConnect = try c.decodeIfPresent(Bool.self, forKey: .renewOnLoopbackConnect) ?? true
+        allowCellularRenewal = try c.decodeIfPresent(Bool.self, forKey: .allowCellularRenewal) ?? true
+        anisetteServerURL = try c.decodeIfPresent(String.self, forKey: .anisetteServerURL) ?? ""
+        preferredTeamID = try c.decodeIfPresent(String.self, forKey: .preferredTeamID) ?? ""
+    }
 }
 
 /// 续签日志条目（仅保留最近若干条）。
