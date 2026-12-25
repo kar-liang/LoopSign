@@ -59,7 +59,7 @@ final class RSDInstallSession: @unchecked Sendable {
     }
 
     /// C-8：createListener 返回后隧道监听可能尚未就绪，连接失败等 1s 重试一次。
-    private static func connectTunnel(port: UInt16) async throws -> NWByteStream {
+    private static func connectTunnel(port: UInt16) async throws -> ByteStream {
         do {
             return try await DeviceTransport.connect(port: port)
         } catch {
