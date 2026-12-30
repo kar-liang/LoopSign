@@ -1,6 +1,14 @@
 import Foundation
 import Observation
 
+/// 配给/登录宣称的设备序列号。原默认 "0" 会被 Apple 在配给阶段大量拒绝；
+/// SideInstaller 2.7.3 记录改带 C02000000000 后 30 个新身份全被接受、
+/// 不带时 105 个只过 4 个（2026-12-30 千夏同步社区证据）。
+/// 已配给的 adi_pb 不受影响；要让新序列号参与配给需清配给状态重配。
+enum AnisetteSerial {
+    static let value = "C02000000000"
+}
+
 /// 一次 anisette 快照（对应 Apple 的 X-Apple-I-MD* 请求头族）。
 struct AnisetteHeaders: Codable, Equatable, Sendable {
     /// 机器标识（请求头 X-Apple-I-MD-M）
@@ -18,6 +26,11 @@ struct AnisetteHeaders: Codable, Equatable, Sendable {
     var capturedAt: Date
     var source: String
 
+    /// 实际宣称的序列号：旧缓存里存的 "0" 归一为现行值，避免升级后仍带旧序列号。
+    var effectiveSerialNumber: String {
+        (serialNumber.isEmpty || serialNumber == "0") ? AnisetteSerial.value : serialNumber
+    }
+
     var clientInfoKind: String {
         guard let clientInfo else { return "on-device" }
         return AnisetteClientInfo(clientInfo: clientInfo, userAgent: userAgent ?? "").kind
@@ -33,6 +46,7 @@ struct AnisetteHeaders: Codable, Equatable, Sendable {
             request.setValue(localUserID, forHTTPHeaderField: "X-Apple-I-MD-LU")
         }
         request.setValue(deviceUniqueIdentifier, forHTTPHeaderField: "X-Mme-Device-Id")
+        request.setValue(effectiveSerialNumber, forHTTPHeaderField: "X-Apple-I-SRL-NO")
         if let clientInfo, !clientInfo.isEmpty {
             request.setValue(AnisetteClientInfo.normalizedForApple(clientInfo), forHTTPHeaderField: "X-MMe-Client-Info")
         }
@@ -46,7 +60,8 @@ struct AnisetteHeaders: Codable, Equatable, Sendable {
         [
             "X-Mme-Device-Id": deviceUniqueIdentifier,
             "X-Apple-I-MD": oneTimePassword,
-            "X-Apple-I-MD-M": machineID
+            "X-Apple-I-MD-M": machineID,
+            "X-Apple-I-SRL-NO": effectiveSerialNumber
         ]
     }
 }
@@ -64,24 +79,27 @@ final class AnisetteVault {
     private let fileURL = SharedContainer.fileURL(LoopbackConstants.anisetteVaultFileName)
     private let serverDefaultsKey = "anisette.serverURL"
     private var provider: AnisetteV3Provider?
+    /// 缓存 provider 时的服务器列表；设置变更导致列表变化时重建 provider，
+    /// 否则 App 运行中改服务器不生效。
+    private var providerServers: [String] = []
 
     init() {
         load()
     }
 
-    /// 当前生效的服务器列表：用户配置（优先）+ 官方回退，强制 https，最多 2 个参与单次登录。
+    /// 当前生效的服务器列表：用户填了就只用那一台（不追加默认回退，
+    /// 避免回退到其他身份的服务器搅乱判别）；留空按默认顺序回退。
     var servers: [String] {
-        var list: [String] = []
-        let configured = (SharedContainer.defaults.string(forKey: serverDefaultsKey) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !configured.isEmpty {
-            list.append(Self.normalizedServer(configured))
+        Self.serverList(configured: SharedContainer.defaults.string(forKey: serverDefaultsKey) ?? "")
+    }
+
+    /// 纯逻辑：由配置值算生效服务器列表（供单测）。
+    nonisolated static func serverList(configured: String) -> [String] {
+        let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return LoopbackConstants.defaultAnisetteServers.map(normalizedServer)
         }
-        for fallback in [LoopbackConstants.defaultAnisetteServer, LoopbackConstants.fallbackAnisetteServer, LoopbackConstants.extraAnisetteServer] {
-            let normalized = Self.normalizedServer(fallback)
-            if !list.contains(normalized) { list.append(normalized) }
-        }
-        return list
+        return [normalizedServer(trimmed)]
     }
 
     func load() {
@@ -135,6 +153,20 @@ final class AnisetteVault {
         }
     }
 
+    /// 手动清除配给状态（设置页入口，用户确认后调用）：删钥匙串 v3-state、
+    /// 失效缓存 provider 与头缓存，下次登录用新 identifier 重新配给。
+    /// 不自动触发、不改默认行为；日志只记旧 identifier 指纹。
+    func clearProvisioningState() {
+        let fingerprint = AnisetteV3Provider.clearPersistedState()
+        provider = nil
+        providerServers = []
+        latest = nil
+        isProvisioned = false
+        lastError = nil
+        try? FileManager.default.removeItem(at: fileURL)
+        AppLog.info("anisette", "已清除配给状态（旧 identifier 指纹 \(fingerprint ?? "无")），下次登录重新配给")
+    }
+
     /// 外部（如扩展/调试）写入的 anisette 快照。
     func ingest(_ headers: AnisetteHeaders) {
         latest = headers
@@ -142,9 +174,13 @@ final class AnisetteVault {
     }
 
     private func v3Provider() -> AnisetteV3Provider {
-        if let provider { return provider }
-        let created = AnisetteV3Provider(servers: servers)
+        let currentServers = servers
+        if let provider, providerServers == currentServers { return provider }
+        let configured = SharedContainer.defaults.string(forKey: serverDefaultsKey) ?? ""
+        AppLog.info("anisette", "生效服务器列表：\(currentServers.joined(separator: ", "))（配置值：\(configured.isEmpty ? "留空" : configured)）")
+        let created = AnisetteV3Provider(servers: currentServers)
         provider = created
+        providerServers = currentServers
         return created
     }
 

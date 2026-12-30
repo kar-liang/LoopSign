@@ -50,14 +50,14 @@ final class AppModel {
         AppLog.info("app", "环签启动")
     }
 
-    /// 首帧之后调用：探测外部隧道、加载团队列表。
+    /// 首帧之后调用：探测回环隧道、加载团队列表。
     func bootstrap() async {
         await vpn.refresh()
         await account.loadTeams()
         await renewIfTunnelReady()
     }
 
-    /// 回到前台时调用：外部隧道若已连上，立即补一轮到期续签。
+    /// 回到前台时调用：回环隧道若已连上，立即补一轮到期续签。
     func handleForeground() async {
         await vpn.refresh()
         await renewIfTunnelReady()

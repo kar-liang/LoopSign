@@ -29,7 +29,13 @@ final class AppStore {
             records = decoded
         }
         if let data = try? Data(contentsOf: settingsURL),
-           let decoded = try? decoder.decode(AppSettings.self, from: data) {
+           var decoded = try? decoder.decode(AppSettings.self, from: data) {
+            // 旧版默认值就是 mac-ani 地址且已落盘；新语义「填了只用一台」下
+            // 不清掉会把老用户锁死在 mac-ani，清成留空走默认顺序（想用
+            // mac-ani 的用户可在设置里重新填）。
+            if AnisetteVault.normalizedServer(decoded.anisetteServerURL) == "https://mac-ani.jkcoxson.com" {
+                decoded.anisetteServerURL = ""
+            }
             settings = decoded
         }
         if let data = try? Data(contentsOf: eventsURL),
@@ -65,11 +71,11 @@ final class AppStore {
     }
 
     var dueRecords: [SignedAppRecord] {
-        records.filter { $0.autoRenew && $0.nextRenewalAt <= Date() }
+        records.filter { $0.autoRenew && $0.nextRenewalAt(leadHours: settings.renewalLeadHours) <= Date() }
     }
 
     var nextRenewalDate: Date? {
-        records.filter(\.autoRenew).map(\.nextRenewalAt).min()
+        records.filter(\.autoRenew).map { $0.nextRenewalAt(leadHours: settings.renewalLeadHours) }.min()
     }
 
     // MARK: - Persistence
@@ -93,6 +99,7 @@ final class AppStore {
     /// 把需要跨模块读取的设置同步到共享 UserDefaults（AnisetteVault 直接读这里）。
     private func syncSharedDefaults() {
         SharedContainer.defaults.set(settings.anisetteServerURL, forKey: "anisette.serverURL")
+        SharedContainer.defaults.set(settings.renewalLeadHours, forKey: "renewal.leadHours")
     }
 
     private func persistEvents() {

@@ -111,7 +111,7 @@ actor GrandSlamClient {
     func authenticate(appleID: String, password: String) async throws -> AuthenticationOutcome {
         pending = nil
         var headers = try await currentAnisette()
-        AppLog.info("auth", "开始登录（anisette 来源 \(headers.source)，客户端类型 \(headers.clientInfoKind)）")
+        AppLog.info("auth", "开始登录（anisette 来源 \(headers.source)，客户端类型 \(headers.clientInfoKind)，身份头 X-Apple-Client-App-Name/X-Apple-I-Client-Bundle-Id + cpd capp/cbid，序列号头 X-Apple-I-SRL-NO）")
         guard let srp = ls_srp_create() else {
             throw AppleAuthError.protocolError("当前构建未包含 OpenSSL SRP 支持，无法安全登录。")
         }
@@ -132,7 +132,7 @@ actor GrandSlamClient {
                                        "o": "init",
                                        "u": appleID,
                                        "ps": ["s2k", "s2k_fo"],
-                                       "cpd": cpd(anisette: headers)]
+                                       "cpd": Self.cpd(anisette: headers, includeAppIdentity: true)]
         var initResponse = try await gsPost(body: initBody, headers: headers)
         if let sim = Self.resyncSIM(from: initResponse) {
             AppLog.info("auth", "GrandSlam 要求 anisette resync（hsc 434）")
@@ -141,7 +141,7 @@ actor GrandSlamClient {
             }
             headers = fresh
             var retryBody = initBody
-            retryBody["cpd"] = cpd(anisette: headers)
+            retryBody["cpd"] = Self.cpd(anisette: headers, includeAppIdentity: true)
             initResponse = try await gsPost(body: retryBody, headers: headers)
         }
         try assertNoError(initResponse, stage: "init")
@@ -167,7 +167,7 @@ actor GrandSlamClient {
                                                        "c": challenge,
                                                        "o": "complete",
                                                        "u": appleID,
-                                                       "cpd": cpd(anisette: headers)],
+                                                       "cpd": Self.cpd(anisette: headers, includeAppIdentity: true)],
                                                 headers: headers)
         let statusBlock = completeResponse.dictionary("Status")
         let completionCode = completeResponse.int("ec", default: statusBlock.int("ec", default: 0))
@@ -290,16 +290,29 @@ actor GrandSlamClient {
             "c": challenge,
             "t": gsIdmsToken,
             "checksum": checksum,
-            "cpd": cpd(anisette: headers),
+            "cpd": Self.cpd(anisette: headers),
             "o": "apptokens"
         ]
-        let response = try await gsPost(body: request, headers: headers)
-        let status = response.dictionary("Status")
-        let ec = response.int("ec", default: status.int("ec", default: 0))
-        guard ec == 0 else {
-            let em = (response["em"] as? String) ?? (status["em"] as? String) ?? ""
-            AppLog.error("auth", "apptokens 失败 ec=\(ec) em=\(em)")
-            throw AppleAuthError.server(code: ec, message: em.isEmpty ? "申请开发者服务令牌失败" : em)
+        // 分阶段宣称 + 同会话变体探针：apptokens 改宣称 Mac（非 Mac 身份 ec=-80046
+        // 不发 Xcode 令牌），改宣称后报 ec=-22410 时在同一次登录内依次试不同 Mac
+        // 宣称形态判别一致性检查；anisette 头（CPD）与 identifier 不变，
+        // 原始身份已是 Mac 时只试原始宣称一次。成功即停，全部失败抛最后一个错误。
+        let originalInfo = clientInfo(from: headers)
+        let variants = originalInfo.appTokenVariants
+        AppLog.info("auth", "apptokens 阶段宣称 \(headers.clientInfoKind)->macos，变体 \(variants.count) 个")
+        let response = try await AppTokenProbe.run(variants: variants) { variant in
+            let resp = try await gsPost(body: request, headers: headers,
+                                        clientInfoOverride: variant.info,
+                                        normalizeClientInfo: !variant.preserveSpelling)
+            let status = resp.dictionary("Status")
+            let ec = resp.int("ec", default: status.int("ec", default: 0))
+            let hsc = status.int("hsc", default: 0)
+            AppLog.info("auth", "apptokens 变体 \(variant.name) ec=\(ec) hsc=\(hsc)")
+            guard ec == 0 else {
+                let em = (resp["em"] as? String) ?? (status["em"] as? String) ?? ""
+                throw AppleAuthError.server(code: ec, message: em.isEmpty ? "申请开发者服务令牌失败" : em)
+            }
+            return resp
         }
         guard let encrypted = response["et"] as? Data, !encrypted.isEmpty else {
             throw AppleAuthError.protocolError("apptokens 响应缺少加密令牌 et。")
@@ -520,9 +533,11 @@ actor GrandSlamClient {
     // MARK: - CPD
 
     /// GrandSlam CPD（对齐 isideload get_client_provided_data：字符串布尔 + anisette 头集合）。
-    private func cpd(anisette: AnisetteHeaders) -> [String: Any] {
+    static func cpd(anisette: AnisetteHeaders, includeAppIdentity: Bool = false) -> [String: Any] {
         var cpd: [String: Any] = [
             "bootstrap": "true",
+            // 来源 App 身份（-20970 修复）：与 HTTP 头 X-Apple-Client-App-Name /
+            // X-Apple-I-Client-Bundle-Id 成对，仅 init/complete 的 cpd 带。
             "icscrec": "true",
             "loc": "en_US",
             "pbe": "false",
@@ -531,6 +546,10 @@ actor GrandSlamClient {
         ]
         for (key, value) in anisette.cpdFields {
             cpd[key] = value
+        }
+        if includeAppIdentity {
+            cpd["capp"] = GrandSlamTransport.clientAppName
+            cpd["cbid"] = GrandSlamTransport.clientBundleID
         }
         return cpd
     }
@@ -544,10 +563,19 @@ actor GrandSlamClient {
     }
 
     /// GsService2 请求：anisette 只进 CPD，HTTP 头只带与 ADI 类型一致的基础头。
-    private func gsPost(body: [String: Any], headers: AnisetteHeaders) async throws -> [String: Any] {
-        let info = clientInfo(from: headers)
+    /// clientInfoOverride 仅 apptokens 阶段传入（分阶段宣称 Mac）；init/complete 不传，保持原始身份。
+    private func gsPost(body: [String: Any],
+                        headers: AnisetteHeaders,
+                        clientInfoOverride: AnisetteClientInfo? = nil,
+                        normalizeClientInfo: Bool = true) async throws -> [String: Any] {
+        let info = clientInfoOverride ?? clientInfo(from: headers)
         let url = await GrandSlamTransport.gsServiceURL(clientInfo: info)
-        return try await GrandSlamTransport.plistPost(url: url, body: body, wrap: true, clientInfo: info)
+        let operation = body["o"] as? String
+        return try await GrandSlamTransport.plistPost(url: url, body: body, wrap: true,
+                                                      clientInfo: info,
+                                                      normalizeClientInfo: normalizeClientInfo,
+                                                      includeAppIdentity: operation == "init" || operation == "complete",
+                                                      extraHeaders: ["X-Apple-I-SRL-NO": headers.effectiveSerialNumber])
     }
 
     private func currentAnisette() async throws -> AnisetteHeaders {

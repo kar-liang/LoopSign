@@ -27,6 +27,11 @@ final class IdeviceInstaller: InstallService {
     }
 
     func install(ipaURL: URL, bundleID: String, replaceDifferentTeam: Bool, progress: @escaping @MainActor (String) -> Void) async throws {
+        if vpn.status != .connected {
+            // 0.4.2：回环未开先拉起内置隧道（直连握手会被系统拒绝，不能只靠直连就绪状态）
+            await vpn.prepareLoopbackForFallback()
+            await vpn.refresh()
+        }
         guard vpn.status == .connected else { throw InstallError.loopbackNotConnected }
         guard let material = pairing.material else {
             if pairing.info?.kind == .legacy {
@@ -40,7 +45,7 @@ final class IdeviceInstaller: InstallService {
             attempt += 1
             do {
                 progress("建立安装隧道…")
-                let session = try await RSDInstallSession.connect(material: material)
+                let session = try await RSDInstallSession.connect(material: material, prepareLoopback: { await self.vpn.prepareLoopbackForFallback() })
                 defer { session.close() }
                 let afcStream = try await session.serviceStream(named: RSDInstallSession.afcServiceName)
                 let instStream = try await session.serviceStream(named: RSDInstallSession.installationProxyServiceName)
@@ -84,7 +89,7 @@ final class IdeviceInstaller: InstallService {
         guard vpn.status == .connected else { throw InstallError.loopbackNotConnected }
         guard let material = pairing.material else { throw InstallError.pairingMissing }
         do {
-            let session = try await RSDInstallSession.connect(material: material)
+            let session = try await RSDInstallSession.connect(material: material, prepareLoopback: { await self.vpn.prepareLoopbackForFallback() })
             defer { session.close() }
             // UDID 以 lockdown UniqueDeviceID 为唯一权威来源；RSD 握手 UUID
             // 只是隧道身份标识，不能推导 UDID。lockdown 读取失败直接报错，
@@ -112,7 +117,7 @@ final class IdeviceInstaller: InstallService {
             return pairing.hasPairing ? "配对材料不可用，请重新本机配对" : "未完成本机配对"
         }
         do {
-            let session = try await RSDInstallSession.connect(material: material)
+            let session = try await RSDInstallSession.connect(material: material, prepareLoopback: { await self.vpn.prepareLoopbackForFallback() })
             defer { session.close() }
             // 探测只报告链路状态，不记录 UDID：握手 UUID 不是 UDID（C-10 已证伪），
             // 在此写入会覆盖 lockdown 读到的真 UDID，令注册设备拿错标识。

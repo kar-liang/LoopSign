@@ -22,8 +22,7 @@ struct ProjectDetailView: View {
     @State private var customIconImage: UIImage?
 
     private var signedRecord: SignedAppRecord? {
-        store.records.first { $0.originalIPAPath == project.fileURL.path }
-            ?? store.records.first { $0.bundleID == project.bundleID }
+        SignedRecordMatcher.record(for: project, in: store.records, allProjects: model.projectStore.projects)
     }
 
     private var canStartSign: Bool {
@@ -58,7 +57,7 @@ struct ProjectDetailView: View {
 
     private var readinessHint: String {
         if !account.isAuthenticated { return "请先在「设置」登录 Apple ID。" }
-        if vpn.status != .connected { return "请先连接 LocalDevVPN（或 StosVPN），再到「设置」检测隧道。" }
+        if vpn.status != .connected { return "请先到「设置」开启内置回环（或连接 LocalDevVPN），隧道就绪后再签名。" }
         if !pairing.hasPairing { return "请先在「设置」完成本机配对。" }
         return ""
     }

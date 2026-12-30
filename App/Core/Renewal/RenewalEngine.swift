@@ -59,7 +59,7 @@ final class RenewalEngine {
             lastRunAt = Date()
             return
         }
-        let due = store.records.filter { $0.autoRenew && (force || $0.nextRenewalAt <= Date()) }
+        let due = store.records.filter { $0.autoRenew && (force || $0.nextRenewalAt(leadHours: store.settings.renewalLeadHours) <= Date()) }
         guard !due.isEmpty else {
             lastRunAt = Date()
             return
@@ -96,7 +96,7 @@ final class RenewalEngine {
         do {
             try await ensureTunnelReady()
         } catch {
-            AppLog.warn("renewal", "外部隧道未就绪，本轮续签跳过（\(due.count) 个到期）")
+            AppLog.warn("renewal", "回环隧道未就绪，本轮续签跳过（\(due.count) 个到期）")
             progress = Progress(recordID: nil, appName: "", phase: .failed(error.localizedDescription), detail: error.localizedDescription)
             return
         }
@@ -122,14 +122,15 @@ final class RenewalEngine {
         return now.timeIntervalSince(lastEvent.date) >= 6 * 3600
     }
 
-    /// 只查外部回环隧道是否可达（不含账号/配对检查）。
+    /// 确保回环隧道可达（不含账号/配对检查）：用户开过内置回环时自动拉起，
+    /// 外部 LocalDevVPN 已连接时探测直接通过。
     private func ensureTunnelReady() async throws {
-        await vpn.refresh()
-        guard vpn.status == .connected else { throw InstallError.loopbackNotConnected }
+        guard await vpn.ensureConnectedForRenewal() else {
+            throw InstallError.loopbackNotConnected
+        }
     }
 
-    /// 确保外部回环隧道可达、Apple ID 已登录、配对文件就绪。
-    /// 隧道由 LocalDevVPN / StosVPN 提供，本 App 只探测，不代管开关。
+    /// 确保回环隧道可达、Apple ID 已登录、配对文件就绪。
     func ensureTransportReady(appleID: String = "") async throws {
         try await ensureTunnelReady()
 
@@ -170,6 +171,11 @@ final class RenewalEngine {
 
         do {
             let inputURL = try originalURL(for: updated)
+            // 重定位成功则把记录路径自愈为当前容器路径，后续不再靠候选兜底。
+            if inputURL.path != updated.originalIPAPath {
+                updated.originalIPAPath = inputURL.path
+                store.upsert(updated)
+            }
             try await ensureTransportReady(appleID: updated.appleID)
             let liveSettings = projectSettingsProvider?(updated.originalIPAPath) ?? updated.signSettings ?? ProjectSignSettings()
             let modified = try IPAModifier.apply(settings: liveSettings, iconPNG: Self.customIconData(settings: liveSettings), to: inputURL)
@@ -208,6 +214,7 @@ final class RenewalEngine {
                 progress = Progress(recordID: record.id, appName: record.name, phase: .finished, detail: "后台时间不足，本轮未完成，稍后自动补续")
                 return
             }
+            AppLog.error("renewal", "续签失败 \(updated.name)：\(error.localizedDescription)")
             updated.lastRenewalError = error.localizedDescription
             store.upsert(updated)
             store.appendEvent(appName: updated.name, message: "续签失败：\(error.localizedDescription)", success: false)
@@ -311,10 +318,14 @@ final class RenewalEngine {
         progress = Progress(recordID: record.id, appName: record.name, phase: .installing, detail: "重新安装已签名包")
         do {
             try await ensureTransportReady()
-            let signedURL = URL(fileURLWithPath: record.signedIPAPath)
-            guard FileManager.default.fileExists(atPath: signedURL.path) else {
+            guard let signedPath = Self.resolvePackage(
+                    storedPath: record.signedIPAPath,
+                    rootPath: SharedContainer.rootURL.path,
+                    fileExists: { FileManager.default.fileExists(atPath: $0) }) else {
+                AppLog.error("renewal", "重新安装找包失败 \(record.name)：已存路径 \(record.signedIPAPath)")
                 throw SigningError.invalidInput("已签名 IPA 文件不存在，请重新签名。")
             }
+            let signedURL = URL(fileURLWithPath: signedPath)
             try await installer.install(ipaURL: signedURL, bundleID: record.bundleID) { [weak self] text in
                 self?.progress = Progress(recordID: record.id, appName: record.name, phase: .installing, detail: text)
             }
@@ -481,11 +492,64 @@ final class RenewalEngine {
         return SignedResult(profile: profile, signedURL: signedURL)
     }
 
+    /// 找包候选路径（纯逻辑，供单测）：记录里存的是签名当时的绝对路径，
+    /// 重装/重签后 App Group 容器 UUID 变化，绝对路径即失效（项目页存相对
+    /// 路径所以不受影响，2026-12-25 真机续签找不到包即此因）。候选顺序：
+    /// 原绝对路径 → 按 Projects/Signed/Imports 后缀重定位到当前容器 →
+    /// 按文件名在库目录（Projects、Signed、容器根）重定位。
+    nonisolated static func packageCandidates(storedPath: String, rootPath: String) -> [String] {
+        guard !storedPath.isEmpty else { return [] }
+        var candidates = [storedPath]
+        if !storedPath.hasPrefix("/") {
+            candidates.append((rootPath as NSString).appendingPathComponent(storedPath))
+        }
+        for marker in ["/Projects/", "/Signed/", "/Imports/"] {
+            if let range = storedPath.range(of: marker, options: .backwards) {
+                let suffix = String(storedPath[range.lowerBound...].dropFirst())
+                candidates.append((rootPath as NSString).appendingPathComponent(suffix))
+                break
+            }
+        }
+        let fileName = (storedPath as NSString).lastPathComponent
+        if !fileName.isEmpty {
+            for directory in ["Projects", "Signed", ""] {
+                let base = directory.isEmpty ? rootPath
+                    : (rootPath as NSString).appendingPathComponent(directory)
+                candidates.append((base as NSString).appendingPathComponent(fileName))
+            }
+        }
+        var seen = Set<String>()
+        return candidates.filter { seen.insert($0).inserted }
+    }
+
+    /// 在候选中找第一个存在的文件（纯逻辑，fileExists 注入供单测）。
+    nonisolated static func resolvePackage(storedPath: String, rootPath: String,
+                                           fileExists: (String) -> Bool) -> String? {
+        packageCandidates(storedPath: storedPath, rootPath: rootPath).first(where: fileExists)
+    }
+
     private func originalURL(for record: SignedAppRecord) throws -> URL {
-        let original = URL(fileURLWithPath: record.originalIPAPath)
-        if FileManager.default.fileExists(atPath: original.path) { return original }
-        let signed = URL(fileURLWithPath: record.signedIPAPath)
-        if FileManager.default.fileExists(atPath: signed.path) { return signed }
+        let rootPath = SharedContainer.rootURL.path
+        let exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+        if let path = Self.resolvePackage(storedPath: record.originalIPAPath, rootPath: rootPath, fileExists: exists) {
+            if path != record.originalIPAPath {
+                AppLog.info("renewal", "原始 IPA 路径已重定位：\(record.originalIPAPath) → \(path)")
+            }
+            return URL(fileURLWithPath: path)
+        }
+        if let path = Self.resolvePackage(storedPath: record.signedIPAPath, rootPath: rootPath, fileExists: exists) {
+            AppLog.warn("renewal", "原始 IPA 不存在，改用已签名 IPA 续签：\(path)")
+            return URL(fileURLWithPath: path)
+        }
+        // 失败必须落日志：候选路径与存在性全记，方便真机判读（此前只抛错、
+        // 日志文件里看不到失败原因）。
+        let originalCandidates = Self.packageCandidates(storedPath: record.originalIPAPath, rootPath: rootPath)
+        let signedCandidates = Self.packageCandidates(storedPath: record.signedIPAPath, rootPath: rootPath)
+        AppLog.error("renewal", """
+            续签找包失败 \(record.name)：容器根 \(rootPath)；\
+            原始候选 \(originalCandidates.map { "\($0)=\(exists($0))" }.joined(separator: ", "))；\
+            已签名候选 \(signedCandidates.map { "\($0)=\(exists($0))" }.joined(separator: ", "))
+            """)
         throw SigningError.invalidInput("原始 IPA 与已签名 IPA 都不存在，无法续签 \(record.name)。")
     }
 
