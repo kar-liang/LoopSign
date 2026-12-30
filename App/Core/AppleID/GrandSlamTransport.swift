@@ -126,6 +126,13 @@ enum AppTokenProbe {
 enum GrandSlamTransport {
     static let xcodeVersion = "27.0 (27A5218g)"
     static let appInfo = "com.apple.gs.xcode.auth"
+    /// 来源 App 身份声明：2026-12-25 起 GrandSlam 要求第一次认证请求（SRP init）
+    /// 就声明来源 App，缺了在校验密码前回 ec=-20970。社区真机验证
+    /// （SideInstaller 2.7.1 / SideSign PR #13、#15 / iloader #1648）：
+    /// X-Apple-Client-App-Name + X-Apple-I-Client-Bundle-Id 两头（自有名称即可）
+    /// 加 cpd 的 capp/cbid，init 与 complete 都带。
+    static let clientAppName = "LoopSign"
+    static let clientBundleID = "com.loopsign.app"
     static let fallbackGsServiceURL = "https://gsa.apple.com/grandslam/GsService2"
     private static let urlBagURL = "https://gsa.apple.com/grandslam/GsService2/lookup"
     private static let urlBagClientInfo = AnisetteClientInfo.macClaimClientInfo
@@ -187,6 +194,7 @@ enum GrandSlamTransport {
                           emptyHeader: Bool = false,
                           clientInfo: AnisetteClientInfo,
                           normalizeClientInfo: Bool = true,
+                          includeAppIdentity: Bool = false,
                           extraHeaders: [String: String] = [:]) async throws -> [String: Any] {
         guard let endpoint = URL(string: url) else {
             throw AppleAuthError.network("无效地址 \(url)")
@@ -194,7 +202,7 @@ enum GrandSlamTransport {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.timeoutInterval = 30
-        applyBaseHeaders(to: &request, clientInfo: clientInfo, normalizeClientInfo: normalizeClientInfo)
+        applyBaseHeaders(to: &request, clientInfo: clientInfo, normalizeClientInfo: normalizeClientInfo, includeAppIdentity: includeAppIdentity)
         for (key, value) in extraHeaders where !value.isEmpty {
             request.setValue(value, forHTTPHeaderField: key)
         }
@@ -225,7 +233,8 @@ enum GrandSlamTransport {
 
     static func applyBaseHeaders(to request: inout URLRequest,
                                  clientInfo: AnisetteClientInfo,
-                                 normalizeClientInfo: Bool = true) {
+                                 normalizeClientInfo: Bool = true,
+                                 includeAppIdentity: Bool = false) {
         request.setValue("text/x-xml-plist", forHTTPHeaderField: "Content-Type")
         request.setValue("text/x-xml-plist", forHTTPHeaderField: "Accept")
         // 探针变体 preserveSpelling 时原样发送（判别拼写本身）；其余走归一。
@@ -234,6 +243,12 @@ enum GrandSlamTransport {
         request.setValue(clientInfo.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(xcodeVersion, forHTTPHeaderField: "X-Xcode-Version")
         request.setValue(appInfo, forHTTPHeaderField: "X-Apple-App-Info")
+        // 身份头只在 init/complete 带（SideInstaller 实测 apptokens/2FA 无名也应答，
+        // 且自有名字带进 apptokens 是否影响 Xcode token 未验证，不冒这个险）。
+        if includeAppIdentity {
+            request.setValue(clientAppName, forHTTPHeaderField: "X-Apple-Client-App-Name")
+            request.setValue(clientBundleID, forHTTPHeaderField: "X-Apple-I-Client-Bundle-Id")
+        }
         request.setValue("close", forHTTPHeaderField: "Connection")
     }
 

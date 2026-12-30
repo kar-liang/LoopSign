@@ -33,16 +33,21 @@ enum SignedRecordMatcher {
             if let match = latest(byVersion) { return match }
         }
 
-        // 3. Bundle ID + 文件名
-        let byFileName = sameBundle.filter {
-            URL(fileURLWithPath: $0.originalIPAPath).lastPathComponent
+        // 3. Bundle ID + 文件名。文件名常不带版本（如 MangaDock.ipa 各版本同名），
+        // 双方版本号都已知且不同时不许靠文件名误标新导入的未签名版本
+        // （v3.40 导入即显示 v3.39 的已签名标记，2026-12-24 真机）。
+        let byFileName = sameBundle.filter { record in
+            URL(fileURLWithPath: record.originalIPAPath).lastPathComponent
                 .caseInsensitiveCompare(project.fileName) == .orderedSame
+                && versionsCompatible(projectVersion, normalizedVersion(record.version))
         }
         if let match = latest(byFileName) { return match }
 
-        // 4. 单项目 Bundle ID 兜底
+        // 4. 单项目 Bundle ID 兜底（同样不跨已知不同版本）
         guard allProjects.filter({ $0.bundleID == project.bundleID }).count == 1 else { return nil }
-        return latest(sameBundle)
+        return latest(sameBundle.filter {
+            versionsCompatible(projectVersion, normalizedVersion($0.version))
+        })
     }
 
     /// 路径规范化：标准化（消解 . / .. 与重复斜杠）、去尾随斜杠、
@@ -65,6 +70,11 @@ enum SignedRecordMatcher {
             result.removeFirst()
         }
         return result
+    }
+
+    /// 版本兼容：任一未知（空）视为可匹配，双方已知必须相等。
+    static func versionsCompatible(_ lhs: String, _ rhs: String) -> Bool {
+        lhs.isEmpty || rhs.isEmpty || lhs == rhs
     }
 
     private static func latest(_ records: [SignedAppRecord]) -> SignedAppRecord? {

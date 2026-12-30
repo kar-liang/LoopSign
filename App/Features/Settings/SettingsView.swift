@@ -13,10 +13,14 @@ struct SettingsView: View {
     @State private var anisetteMessage: String?
     @State private var isTestingAnisette = false
     @State private var showClearProvisioningConfirm = false
+    @State private var isCheckingUpdate = false
+    @State private var updateMessage: String?
+    @State private var availableRelease: UpdateChecker.Release?
     @State private var selfTestLines: [String] = []
     @State private var isRunningSelfTest = false
     @State private var pairingPin: String?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     @State private var pairableHost = PairableHost()
     @State private var pairingKeepAlive = PairingKeepAlive()
 
@@ -305,7 +309,7 @@ struct SettingsView: View {
                 anisetteMessage = "配给状态已清除，下次登录将用新 identifier 重新配给。"
             }
         } message: {
-            Text("将删除钥匙串中的 v3 配给状态（identifier 与 adi_pb）。下次登录会生成新 identifier 并重新配给，相当于换一台新设备登录。仅在登录持续失败（如 -22410）时使用。")
+            Text("将删除钥匙串中的 v3 配给状态（identifier 与 adi_pb）。下次登录会生成新 identifier 并重新配给，相当于换一台新设备登录，新序列号 C02000000000 也在重新配给时才参与。已配给状态不清除不受影响。仅在登录持续失败（如 -22410 / -29004）时使用。")
         }
     }
 
@@ -586,6 +590,19 @@ struct SettingsView: View {
             infoRow("App Group", LoopbackConstants.appGroupID)
             infoRow("设备链路", vpn.status == .connected ? (vpn.source == .direct ? "就绪（直连）" : (vpn.source == .builtIn ? "就绪（内置回环）" : "就绪（外部）")) : "未就绪")
 
+            GlassButton(title: isCheckingUpdate ? "检查中…" : "检查更新",
+                        systemImage: "arrow.down.circle",
+                        isEnabled: !isCheckingUpdate) {
+                runUpdateCheck()
+            }
+
+            if let updateMessage {
+                Text(updateMessage)
+                    .font(.caption)
+                    .foregroundStyle(Color.lsSecondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Text("提示：续签与安装前请先开启内置回环（设置页一键开启）；签名不带 Network Extension 权限时改用 LocalDevVPN。环签通过 10.7.0.1 访问设备服务，隧道未开时只发提醒，不会标记续签失败。")
                 .font(.caption2)
                 .foregroundStyle(Color.lsSecondaryText)
@@ -593,6 +610,38 @@ struct SettingsView: View {
         }
         .padding(LSTheme.cardPadding)
         .glassCard(cornerRadius: LSTheme.cornerL)
+        .alert("发现新版本", isPresented: Binding(
+            get: { availableRelease != nil },
+            set: { if !$0 { availableRelease = nil } }
+        )) {
+            Button("取消", role: .cancel) { availableRelease = nil }
+            Button("前往下载") {
+                if let url = availableRelease?.htmlURL {
+                    openURL(url)
+                }
+                availableRelease = nil
+            }
+        } message: {
+            Text(availableRelease.map { "最新版 \($0.tagName)（当前 \(UpdateChecker.currentVersion)）。\($0.body.isEmpty ? "" : "\n\n\(String($0.body.prefix(300)))")" } ?? "")
+        }
+    }
+
+    private func runUpdateCheck() {
+        isCheckingUpdate = true
+        updateMessage = nil
+        Task {
+            do {
+                switch try await UpdateChecker.check() {
+                case .upToDate(let current, let latest):
+                    updateMessage = "已是最新版本（当前 \(current)，最新 Release \(latest)）"
+                case .updateAvailable(_, let release):
+                    availableRelease = release
+                }
+            } catch {
+                updateMessage = error.localizedDescription
+            }
+            isCheckingUpdate = false
+        }
     }
 
     private func infoRow(_ title: String, _ value: String) -> some View {

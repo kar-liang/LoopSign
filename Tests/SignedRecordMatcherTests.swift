@@ -87,6 +87,25 @@ final class SignedRecordMatcherTests: XCTestCase {
         XCTAssertEqual(SignedRecordMatcher.record(for: only, in: [signed], allProjects: [only])?.id, signed.id)
     }
 
+    /// 同名文件不同版本不误标：各版本都叫 MangaDock.ipa 时，
+    /// 新导入未签名的 v3.40 不能挂上 v3.39 的已签名标记（2026-12-24 真机）。
+    func testSameFileNameDifferentVersionDoesNotMark() {
+        let bundleID = "com.example.manga"
+        let v340 = project(fileName: "MangaDock.ipa", bundleID: bundleID,
+                           version: "3.40", relativePath: "Projects/v340.ipa")
+        let v339 = project(fileName: "MangaDock.ipa", bundleID: bundleID,
+                           version: "3.39", relativePath: "Projects/v339.ipa")
+        let v338 = project(fileName: "MangaDock.ipa", bundleID: bundleID,
+                           version: "3.38", relativePath: "Projects/v338.ipa")
+        let signed = record(bundleID: bundleID, version: "3.39",
+                            originalIPAPath: "/tmp/imports/MangaDock.ipa")
+
+        let projects = [v340, v339, v338]
+        XCTAssertNil(SignedRecordMatcher.record(for: v340, in: [signed], allProjects: projects))
+        XCTAssertEqual(SignedRecordMatcher.record(for: v339, in: [signed], allProjects: projects)?.id, signed.id)
+        XCTAssertNil(SignedRecordMatcher.record(for: v338, in: [signed], allProjects: projects))
+    }
+
     /// 无匹配不误标：同 ID 多项目、记录版本与文件名都对不上时两张卡都不标记。
     func testNoMatchDoesNotMarkAnyCard() {
         let bundleID = "com.example.manga"

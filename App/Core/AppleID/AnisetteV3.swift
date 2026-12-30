@@ -198,7 +198,7 @@ actor AnisetteV3Provider {
                                routingInfo: (json["X-Apple-I-MD-RINFO"] as? String) ?? "0",
                                localUserID: state.mdLUHex,
                                deviceUniqueIdentifier: state.deviceID,
-                               serialNumber: "0",
+                               serialNumber: AnisetteSerial.value,
                                clientInfo: clientInfo.clientInfo,
                                userAgent: clientInfo.userAgent,
                                capturedAt: Date(),
@@ -227,7 +227,8 @@ actor AnisetteV3Provider {
 
         let provisioningHeaders = [
             "X-Apple-I-MD-LU": state.mdLUHex,
-            "X-Mme-Device-Id": state.deviceID
+            "X-Mme-Device-Id": state.deviceID,
+            "X-Apple-I-SRL-NO": AnisetteSerial.value
         ]
 
         // 60 秒总超时：配给是三段往返，正常几秒内完成。
