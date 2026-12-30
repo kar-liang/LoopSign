@@ -43,11 +43,12 @@ enum SignedRecordMatcher {
         }
         if let match = latest(byFileName) { return match }
 
-        // 4. 单项目 Bundle ID 兜底（同样不跨已知不同版本）
+        // 4. 单项目 Bundle ID 兜底：该 ID 只有一个项目时不存在串卡问题，
+        // 路径/版本/文件名都对不上也标记（记录可能是该项目旧版本的签名）。
+        // 跨版本误标防护靠第 3 步文件名版本门 + 本步单项目计数：
+        // 同 ID 多版本时计数 >1 直接返回 nil，v3.40 不会挂 v3.39 的标记。
         guard allProjects.filter({ $0.bundleID == project.bundleID }).count == 1 else { return nil }
-        return latest(sameBundle.filter {
-            versionsCompatible(projectVersion, normalizedVersion($0.version))
-        })
+        return latest(sameBundle)
     }
 
     /// 路径规范化：标准化（消解 . / .. 与重复斜杠）、去尾随斜杠、
